@@ -4,8 +4,10 @@
 """
 
 import json
+import os
+import base64
 import threading
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Tuple, List, Optional
 
 try:
     from zhipuai import ZhipuAI
@@ -243,4 +245,397 @@ class ZhipuAIAssistantAnuo:
 
 
 # 节点注册信息
-__all__ = ['ZhipuAIAssistantAnuo']
+__all__ = ['ZhipuAIAssistantAnuo', 'ZhipuVisionAIAssistantAnuo']
+
+
+class ZhipuVisionAIAssistantAnuo:
+    """
+    智谱视觉AI助手节点 - Anuo
+
+    功能：
+    - 调用智谱清言 GLM-4V 视觉模型
+    - 支持图像、视频、文本、文件多种输入
+    - 支持自定义 API Key 和 API 地址
+    - 支持流式输出
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls) -> Dict[str, Any]:
+        """定义节点输入类型"""
+        return {
+            "required": {
+                "🔑API密钥": ("STRING", {
+                    "default": "",
+                    "multiline": False,
+                    "tooltip": "智谱AI API密钥，从 https://open.bigmodel.cn/ 获取"
+                }),
+                "🌐API地址": ("STRING", {
+                    "default": "https://open.bigmodel.cn/api/paas/v4/",
+                    "multiline": False,
+                    "tooltip": "API基础地址，可使用默认或自建地址"
+                }),
+                "🤖模型": (["glm-4v", "glm-4v-plus", "glm-4v-flash", "glm-4.6v", "glm-4.6v-flash"], {
+                    "default": "glm-4.6v",
+                    "tooltip": "选择要使用的视觉模型"
+                }),
+                "📝文本提示": ("STRING", {
+                    "default": "请描述这张图片的内容。",
+                    "multiline": True,
+                    "tooltip": "发送给AI的文本提示/问题"
+                }),
+                "🎯系统提示词": ("STRING", {
+                    "default": "你是一个专业的视觉分析助手，擅长理解和分析图像内容。",
+                    "multiline": True,
+                    "tooltip": "系统提示词，定义AI的角色和行为"
+                }),
+                "🌡️温度": ("FLOAT", {
+                    "default": 0.7,
+                    "min": 0.0,
+                    "max": 2.0,
+                    "step": 0.1,
+                    "tooltip": "温度参数，控制输出的随机性"
+                }),
+                "🎲核采样": ("FLOAT", {
+                    "default": 0.9,
+                    "min": 0.0,
+                    "max": 1.0,
+                    "step": 0.05,
+                    "tooltip": "核采样参数，控制输出多样性"
+                }),
+                "📏最大Token数": ("INT", {
+                    "default": 2000,
+                    "min": 1,
+                    "max": 128000,
+                    "step": 100,
+                    "tooltip": "最大生成token数"
+                }),
+                "♾️启用流式输出": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "是否启用流式输出"
+                }),
+            },
+            "optional": {
+                "🖼️图像": ("STRING", {
+                    "default": "",
+                    "tooltip": "图像文件路径或ComfyUI图像张量"
+                }),
+                "🎬视频": ("STRING", {
+                    "default": "",
+                    "tooltip": "视频文件路径"
+                }),
+                "📁文件路径": ("STRING", {
+                    "default": "",
+                    "tooltip": "自定义文件路径（支持图片、视频、文档等）"
+                }),
+                "📁文件目录": ("STRING", {
+                    "default": "",
+                    "tooltip": "自定义文件目录，节点会读取目录下的文件"
+                }),
+                "🔧传输方式": (["自动", "Base64编码", "URL链接"], {
+                    "default": "自动",
+                    "tooltip": "图像/视频的传输方式"
+                }),
+            },
+        }
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("回复信息", "处理信息")
+    FUNCTION = "chat"
+    CATEGORY = "Anuo-API/智谱API"
+    OUTPUT_NODE = True
+
+    def __init__(self):
+        """初始化客户端"""
+        self._client = None
+        self._lock = threading.Lock()
+
+    def _get_client(self, api_key: str, base_url: str):
+        """获取或创建API客户端（线程安全）"""
+        with self._lock:
+            if not ZHIPUAI_AVAILABLE:
+                raise ImportError(
+                    "zhipuai 库未安装！请在 ComfyUI 目录执行：pip install zhipuai\n"
+                    "或者手动安装：pip install zhipuai -i https://pypi.tuna.tsinghua.edu.cn/simple"
+                )
+
+            client_key = f"{api_key}:{base_url}"
+            if self._client is None:
+                self._client = ZhipuAI(api_key=api_key, base_url=base_url)
+            return self._client
+
+    def _encode_image_to_base64(self, image_path: str) -> Optional[str]:
+        """将图像文件编码为 Base64"""
+        try:
+            if not image_path or not os.path.exists(image_path):
+                return None
+
+            with open(image_path, "rb") as img_file:
+                encoded = base64.b64encode(img_file.read()).decode('utf-8')
+                return f"data:image/{self._get_image_extension(image_path)};base64,{encoded}"
+        except Exception:
+            return None
+
+    def _encode_video_to_base64(self, video_path: str) -> Optional[str]:
+        """将视频文件编码为 Base64"""
+        try:
+            if not video_path or not os.path.exists(video_path):
+                return None
+
+            with open(video_path, "rb") as video_file:
+                encoded = base64.b64encode(video_file.read()).decode('utf-8')
+                return f"data:video/{self._get_video_extension(video_path)};base64,{encoded}"
+        except Exception:
+            return None
+
+    def _get_image_extension(self, filepath: str) -> str:
+        """获取图像文件扩展名"""
+        ext = os.path.splitext(filepath)[1].lower().lstrip('.')
+        if ext in ['jpg', 'jpeg']:
+            return 'jpeg'
+        elif ext == 'png':
+            return 'png'
+        elif ext == 'gif':
+            return 'gif'
+        elif ext == 'webp':
+            return 'webp'
+        else:
+            return 'jpeg'
+
+    def _get_video_extension(self, filepath: str) -> str:
+        """获取视频文件扩展名"""
+        ext = os.path.splitext(filepath)[1].lower().lstrip('.')
+        if ext == 'mp4':
+            return 'mp4'
+        elif ext == 'avi':
+            return 'avi'
+        elif ext == 'mov':
+            return 'mov'
+        elif ext == 'webm':
+            return 'webm'
+        else:
+            return 'mp4'
+
+    def _build_vision_content(
+        self,
+        text_prompt: str,
+        image_input: str = "",
+        video_input: str = "",
+        file_path: str = "",
+        file_dir: str = "",
+        transfer_mode: str = "自动"
+    ) -> Tuple[List[Dict], str]:
+        """构建视觉消息内容"""
+        content = []
+        process_info = []
+
+        # 添加文本
+        if text_prompt:
+            content.append({"type": "text", "text": text_prompt})
+            process_info.append("✅ 文本提示: 已添加")
+
+        # 收集所有图像和视频源
+        image_sources = []
+        video_sources = []
+
+        # 处理图像输入
+        if image_input:
+            if os.path.exists(image_input):
+                if transfer_mode in ["自动", "Base64编码"]:
+                    base64_data = self._encode_image_to_base64(image_input)
+                    if base64_data:
+                        image_sources.append(base64_data)
+                        process_info.append(f"✅ 图像: Base64编码 ({os.path.basename(image_input)})")
+                    else:
+                        process_info.append(f"❌ 图像: 编码失败")
+                else:
+                    image_sources.append(image_input)
+                    process_info.append(f"✅ 图像: 文件路径 ({os.path.basename(image_input)})")
+            else:
+                process_info.append(f"⚠️ 图像: 路径不存在")
+
+        # 处理视频输入
+        if video_input:
+            if os.path.exists(video_input):
+                if transfer_mode in ["自动", "Base64编码"]:
+                    base64_data = self._encode_video_to_base64(video_input)
+                    if base64_data:
+                        video_sources.append(base64_data)
+                        process_info.append(f"✅ 视频: Base64编码 ({os.path.basename(video_input)})")
+                    else:
+                        process_info.append(f"❌ 视频: 编码失败")
+                else:
+                    video_sources.append(video_input)
+                    process_info.append(f"✅ 视频: 文件路径 ({os.path.basename(video_input)})")
+            else:
+                process_info.append(f"⚠️ 视频: 路径不存在")
+
+        # 处理文件路径
+        if file_path:
+            if os.path.exists(file_path):
+                ext = os.path.splitext(file_path)[1].lower()
+                if ext in ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']:
+                    if transfer_mode in ["自动", "Base64编码"]:
+                        base64_data = self._encode_image_to_base64(file_path)
+                        if base64_data:
+                            image_sources.append(base64_data)
+                            process_info.append(f"✅ 文件(图): Base64编码 ({os.path.basename(file_path)})")
+                    else:
+                        image_sources.append(file_path)
+                        process_info.append(f"✅ 文件(图): {os.path.basename(file_path)}")
+                elif ext in ['.mp4', '.avi', '.mov', '.webm', '.mkv']:
+                    if transfer_mode in ["自动", "Base64编码"]:
+                        base64_data = self._encode_video_to_base64(file_path)
+                        if base64_data:
+                            video_sources.append(base64_data)
+                            process_info.append(f"✅ 文件(视): Base64编码 ({os.path.basename(file_path)})")
+                    else:
+                        video_sources.append(file_path)
+                        process_info.append(f"✅ 文件(视): {os.path.basename(file_path)}")
+                else:
+                    # 文本文件
+                    try:
+                        with open(file_path, 'r', encoding='utf-8') as f:
+                            file_content = f.read()
+                            content.append({"type": "text", "text": f"\n[文件内容: {os.path.basename(file_path)}]\n{file_content}"})
+                            process_info.append(f"✅ 文件: {os.path.basename(file_path)}")
+                    except:
+                        process_info.append(f"❌ 文件: 读取失败")
+            else:
+                process_info.append(f"⚠️ 文件: 路径不存在")
+
+        # 处理文件目录
+        if file_dir and os.path.isdir(file_dir):
+            files = os.listdir(file_dir)
+            image_files = [f for f in files if f.lower().endswith(('.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp'))]
+            video_files = [f for f in files if f.lower().endswith(('.mp4', '.avi', '.mov', '.webm', '.mkv'))]
+
+            for img_file in image_files[:5]:
+                img_path = os.path.join(file_dir, img_file)
+                if transfer_mode in ["自动", "Base64编码"]:
+                    base64_data = self._encode_image_to_base64(img_path)
+                    if base64_data:
+                        image_sources.append(base64_data)
+                else:
+                    image_sources.append(img_path)
+
+            for vid_file in video_files[:2]:
+                vid_path = os.path.join(file_dir, vid_file)
+                if transfer_mode in ["自动", "Base64编码"]:
+                    base64_data = self._encode_video_to_base64(vid_path)
+                    if base64_data:
+                        video_sources.append(base64_data)
+                else:
+                    video_sources.append(vid_path)
+
+            process_info.append(f"📁 目录: {len(image_files)}张图片, {len(video_files)}个视频")
+
+        # 将图像和视频添加到content
+        for img in image_sources:
+            content.append({"type": "image_url", "image_url": {"url": img}})
+        for vid in video_sources:
+            content.append({"type": "video_url", "video_url": {"url": vid}})
+
+        if not content:
+            content.append({"type": "text", "text": text_prompt or "请分析输入的内容"})
+
+        return content, "\n".join(process_info)
+
+    def chat(self, **kwargs) -> Tuple[str, str]:
+        """调用智谱视觉AI API 进行对话"""
+        # 从 kwargs 中提取参数
+        api_key = kwargs.get("🔑API密钥", "")
+        base_url = kwargs.get("🌐API地址", "https://open.bigmodel.cn/api/paas/v4/")
+        model = kwargs.get("🤖模型", "glm-4v")
+        text_prompt = kwargs.get("📝文本提示", "请描述这张图片的内容。")
+        system_prompt = kwargs.get("🎯系统提示词", "你是一个专业的视觉分析助手，擅长理解和分析图像内容。")
+        temperature = kwargs.get("🌡️温度", 0.7)
+        top_p = kwargs.get("🎲核采样", 0.9)
+        max_tokens = kwargs.get("📏最大Token数", 2000)
+        enable_stream = kwargs.get("♾️启用流式输出", False)
+
+        # 可选参数
+        image_input = kwargs.get("🖼️图像", "")
+        video_input = kwargs.get("🎬视频", "")
+        file_path = kwargs.get("📁文件路径", "")
+        file_dir = kwargs.get("📁文件目录", "")
+        transfer_mode = kwargs.get("🔧传输方式", "自动")
+
+        # 验证API密钥
+        if not api_key or api_key.strip() == "":
+            error_msg = "❌ 错误：请输入有效的 API Key！\n\n获取方式：\n访问 https://open.bigmodel.cn/ 注册并获取 API Key"
+            return error_msg, f"状态: 失败\n错误: API Key 为空"
+
+        # 构建消息内容
+        content, input_info = self._build_vision_content(
+            text_prompt=text_prompt,
+            image_input=image_input,
+            video_input=video_input,
+            file_path=file_path,
+            file_dir=file_dir,
+            transfer_mode=transfer_mode
+        )
+
+        # 构建消息列表
+        messages = []
+        if system_prompt and system_prompt.strip():
+            messages.append({"role": "system", "content": system_prompt.strip()})
+
+        messages.append({"role": "user", "content": content})
+
+        # 获取客户端
+        try:
+            client = self._get_client(api_key, base_url)
+        except Exception as e:
+            return f"❌ 初始化客户端失败：{str(e)}", f"状态: 失败\n错误: {str(e)}"
+
+        # 调用API
+        try:
+            if enable_stream:
+                response_text = ""
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    top_p=top_p,
+                    max_tokens=max_tokens,
+                    stream=True,
+                )
+
+                for chunk in response:
+                    if chunk.choices[0].delta.content:
+                        response_text += chunk.choices[0].delta.content
+
+                reply = response_text
+                process_info = f"状态: 成功\n模型: {model}\n流式输出: 是\n温度: {temperature}\nTop-P: {top_p}\n最大Token: {max_tokens}\n\n输入信息:\n{input_info}"
+            else:
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    top_p=top_p,
+                    max_tokens=max_tokens,
+                    stream=False,
+                )
+
+                reply = response.choices[0].message.content
+                process_info = f"状态: 成功\n模型: {model}\n流式输出: 否\n温度: {temperature}\nTop-P: {top_p}\n最大Token: {max_tokens}\n完成原因: {response.choices[0].finish_reason}"
+
+                if hasattr(response, 'usage') and response.usage:
+                    process_info += f"\n\nToken使用:\n- 提示Token: {response.usage.prompt_tokens}\n- 完成Token: {response.usage.completion_tokens}\n- 总Token: {response.usage.total_tokens}"
+
+                process_info += f"\n\n输入信息:\n{input_info}"
+
+            return reply, process_info
+
+        except Exception as e:
+            error_msg = str(e)
+            if "401" in error_msg or "Unauthorized" in error_msg:
+                friendly_error = "❌ API Key 无效或已过期！\n\n请检查：\n1. API Key 是否正确复制\n2. API Key 是否已过期\n3. 访问 https://open.bigmodel.cn/ 获取新的 Key"
+            elif "timeout" in error_msg.lower():
+                friendly_error = "❌ 请求超时！\n\n可能原因：\n1. 网络连接不稳定\n2. API 服务器响应缓慢\n3. 文件内容过大"
+            elif "rate" in error_msg.lower():
+                friendly_error = "❌ 请求过于频繁！\n\n请稍后再试，或升级您的 API 套餐。"
+            else:
+                friendly_error = f"❌ API 调用失败：\n\n{error_msg}"
+
+            return friendly_error, f"状态: 失败\n模型: {model}\n输入信息:\n{input_info}\n错误: {error_msg}"
