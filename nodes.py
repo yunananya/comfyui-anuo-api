@@ -7,13 +7,22 @@ import json
 import os
 import base64
 import threading
+import io
 from typing import Dict, Any, Tuple, List, Optional
+import numpy as np
 
 try:
     from zhipuai import ZhipuAI
     ZHIPUAI_AVAILABLE = True
 except ImportError:
     ZHIPUAI_AVAILABLE = False
+
+try:
+    import torch
+    from PIL import Image
+    TORCH_AVAILABLE = True
+except ImportError:
+    TORCH_AVAILABLE = False
 
 
 class ZhipuAIAssistantAnuo:
@@ -315,13 +324,11 @@ class ZhipuVisionAIAssistantAnuo:
                 }),
             },
             "optional": {
-                "🖼️图像": ("STRING", {
-                    "default": "",
-                    "tooltip": "图像文件路径或ComfyUI图像张量"
+                "🖼️图像": ("IMAGE", {
+                    "tooltip": "ComfyUI图像输入（可连接Load Image等节点）"
                 }),
-                "🎬视频": ("STRING", {
-                    "default": "",
-                    "tooltip": "视频文件路径"
+                "🎬视频": ("VIDEO", {
+                    "tooltip": "ComfyUI视频输入（可连接Load Video等节点）"
                 }),
                 "📁文件路径": ("STRING", {
                     "default": "",
@@ -335,6 +342,13 @@ class ZhipuVisionAIAssistantAnuo:
                     "default": "自动",
                     "tooltip": "图像/视频的传输方式"
                 }),
+                "🎬抽取帧数": ("INT", {
+                    "default": 8,
+                    "min": 1,
+                    "max": 100,
+                    "step": 1,
+                    "tooltip": "从视频中抽取的帧数（用于视频分析）"
+				}),
             },
         }
 
@@ -387,6 +401,43 @@ class ZhipuVisionAIAssistantAnuo:
         except Exception:
             return None
 
+    def _tensor_to_base64(self, image_tensor: torch.Tensor) -> Optional[str]:
+        """将ComfyUI图像张量转换为Base64编码"""
+        try:
+            if not TORCH_AVAILABLE:
+                return None
+
+            # 处理tensor维度 (batch, height, width, channels)
+            if len(image_tensor.shape) == 3:
+                image_tensor = image_tensor.unsqueeze(0)
+            elif len(image_tensor.shape) != 4:
+                return None
+
+            # 只处理第一张图片
+            img = image_tensor[0]
+
+            # 转换为numpy数组
+            img_np = img.cpu().numpy()
+
+            # 确保数据类型正确
+            if img_np.max() <= 1.0:
+                img_np = (img_np * 255).astype(np.uint8)
+
+            # 处理RGBA转RGB
+            if img_np.shape[-1] == 4:
+                img_np = img_np[:, :, :3]
+
+            # 创建PIL图像
+            pil_image = Image.fromarray(img_np.astype(np.uint8))
+
+            # 转换为base64
+            buffered = io.BytesIO()
+            pil_image.save(buffered, format="PNG")
+            encoded = base64.b64encode(buffered.getvalue()).decode('utf-8')
+            return f"data:image/png;base64,{encoded}"
+        except Exception:
+            return None
+
     def _get_image_extension(self, filepath: str) -> str:
         """获取图像文件扩展名"""
         ext = os.path.splitext(filepath)[1].lower().lstrip('.')
@@ -418,11 +469,12 @@ class ZhipuVisionAIAssistantAnuo:
     def _build_vision_content(
         self,
         text_prompt: str,
-        image_input: str = "",
-        video_input: str = "",
+        image_input: Any = None,
+        video_input: Any = None,
         file_path: str = "",
         file_dir: str = "",
-        transfer_mode: str = "自动"
+        transfer_mode: str = "自动",
+        extract_frames: int = 1
     ) -> Tuple[List[Dict], str]:
         """构建视觉消息内容"""
         content = []
@@ -437,37 +489,115 @@ class ZhipuVisionAIAssistantAnuo:
         image_sources = []
         video_sources = []
 
-        # 处理图像输入
-        if image_input:
-            if os.path.exists(image_input):
-                if transfer_mode in ["自动", "Base64编码"]:
-                    base64_data = self._encode_image_to_base64(image_input)
-                    if base64_data:
-                        image_sources.append(base64_data)
-                        process_info.append(f"✅ 图像: Base64编码 ({os.path.basename(image_input)})")
-                    else:
-                        process_info.append(f"❌ 图像: 编码失败")
+        # 处理图像输入（支持ComfyUI IMAGE类型和文件路径）
+        if image_input is not None:
+            # 检查是否是torch.Tensor（ComfyUI IMAGE类型）
+            if TORCH_AVAILABLE and isinstance(image_input, torch.Tensor):
+                base64_data = self._tensor_to_base64(image_input)
+                if base64_data:
+                    image_sources.append(base64_data)
+                    process_info.append("✅ 图像: ComfyUI节点输入（已编码）")
                 else:
-                    image_sources.append(image_input)
-                    process_info.append(f"✅ 图像: 文件路径 ({os.path.basename(image_input)})")
-            else:
-                process_info.append(f"⚠️ 图像: 路径不存在")
+                    process_info.append("❌ 图像: 编码失败")
+            # 检查是否是文件路径字符串
+            elif isinstance(image_input, str) and image_input:
+                if os.path.exists(image_input):
+                    if transfer_mode in ["自动", "Base64编码"]:
+                        base64_data = self._encode_image_to_base64(image_input)
+                        if base64_data:
+                            image_sources.append(base64_data)
+                            process_info.append(f"✅ 图像: Base64编码 ({os.path.basename(image_input)})")
+                        else:
+                            process_info.append(f"❌ 图像: 编码失败")
+                    else:
+                        image_sources.append(image_input)
+                        process_info.append(f"✅ 图像: 文件路径 ({os.path.basename(image_input)})")
+                else:
+                    process_info.append(f"⚠️ 图像: 路径不存在")
 
-        # 处理视频输入
-        if video_input:
-            if os.path.exists(video_input):
-                if transfer_mode in ["自动", "Base64编码"]:
-                    base64_data = self._encode_video_to_base64(video_input)
-                    if base64_data:
-                        video_sources.append(base64_data)
-                        process_info.append(f"✅ 视频: Base64编码 ({os.path.basename(video_input)})")
-                    else:
-                        process_info.append(f"❌ 视频: 编码失败")
+        # 处理视频输入（支持ComfyUI VIDEO类型和IMAGE类型-视频帧序列）
+        if video_input is not None:
+            # ComfyUI VIDEO 类型通常是字典或元组格式
+            video_frames = None
+            video_source_info = ""
+
+            if isinstance(video_input, dict):
+                # VIDEO 类型可能是字典格式 {"video": tensor, ...} 或 {"frames": tensor, ...}
+                if "video" in video_input:
+                    video_frames = video_input["video"]
+                    video_source_info = "dict[video]"
+                elif "frames" in video_input:
+                    video_frames = video_input["frames"]
+                    video_source_info = "dict[frames]"
                 else:
-                    video_sources.append(video_input)
-                    process_info.append(f"✅ 视频: 文件路径 ({os.path.basename(video_input)})")
+                    # 记录所有可用的键
+                    available_keys = list(video_input.keys())
+                    process_info.append(f"⚠️ 视频: 字典格式未识别 (可用键: {available_keys})")
+            elif isinstance(video_input, (tuple, list)):
+                # VIDEO 类型可能是元组格式 (frames, audio) 等
+                if len(video_input) > 0:
+                    video_frames = video_input[0]
+                    video_source_info = f"tuple[0], shape={getattr(video_frames, 'shape', 'N/A')}"
+                else:
+                    process_info.append("⚠️ 视频: 空元组")
+            elif TORCH_AVAILABLE and isinstance(video_input, torch.Tensor):
+                # 直接是 tensor
+                video_frames = video_input
+                video_source_info = f"tensor, shape={video_input.shape}"
             else:
-                process_info.append(f"⚠️ 视频: 路径不存在")
+                process_info.append(f"⚠️ 视频: 未知格式 ({type(video_input)})")
+
+            # 处理视频帧
+            if video_frames is not None:
+                if not TORCH_AVAILABLE:
+                    process_info.append("❌ 视频: PyTorch未安装")
+                elif not isinstance(video_frames, torch.Tensor):
+                    process_info.append(f"❌ 视频: 帧数据不是Tensor ({type(video_frames)})")
+                else:
+                    # 视频作为图像批次: (batch, height, width, channels)
+                    original_shape = video_frames.shape
+                    if len(video_frames.shape) == 4:
+                        batch_size = video_frames.shape[0]
+                    elif len(video_frames.shape) == 3:
+                        # 单帧或 (height, width, channels)
+                        batch_size = 1
+                        video_frames = video_frames.unsqueeze(0)
+                    else:
+                        batch_size = 1
+                        process_info.append(f"⚠️ 视频: 意外的张量形状 {original_shape}")
+
+                    frames_to_extract = min(extract_frames, batch_size)
+                    encoded_count = 0
+
+                    for i in range(frames_to_extract):
+                        if len(video_frames.shape) == 4:
+                            frame = video_frames[i:i+1]
+                        else:
+                            frame = video_frames.unsqueeze(0) if len(video_frames.shape) == 3 else video_frames
+                        base64_data = self._tensor_to_base64(frame)
+                        if base64_data:
+                            image_sources.append(base64_data)
+                            encoded_count += 1
+
+                    if encoded_count > 0:
+                        process_info.append(f"✅ 视频: {video_source_info} ({encoded_count}/{batch_size}帧已编码)")
+                    else:
+                        process_info.append(f"❌ 视频: 编码失败 (shape={original_shape})")
+            # 检查是否是文件路径字符串
+            elif isinstance(video_input, str) and video_input:
+                if os.path.exists(video_input):
+                    if transfer_mode in ["自动", "Base64编码"]:
+                        base64_data = self._encode_video_to_base64(video_input)
+                        if base64_data:
+                            video_sources.append(base64_data)
+                            process_info.append(f"✅ 视频: Base64编码 ({os.path.basename(video_input)})")
+                        else:
+                            process_info.append(f"❌ 视频: 编码失败")
+                    else:
+                        video_sources.append(video_input)
+                        process_info.append(f"✅ 视频: 文件路径 ({os.path.basename(video_input)})")
+                else:
+                    process_info.append(f"⚠️ 视频: 路径不存在")
 
         # 处理文件路径
         if file_path:
@@ -552,13 +682,12 @@ class ZhipuVisionAIAssistantAnuo:
         top_p = kwargs.get("🎲核采样", 0.9)
         max_tokens = kwargs.get("📏最大Token数", 2000)
         enable_stream = kwargs.get("♾️启用流式输出", False)
-
-        # 可选参数
-        image_input = kwargs.get("🖼️图像", "")
-        video_input = kwargs.get("🎬视频", "")
+        image_input = kwargs.get("🖼️图像", None)
+        video_input = kwargs.get("🎬视频", None)
         file_path = kwargs.get("📁文件路径", "")
         file_dir = kwargs.get("📁文件目录", "")
         transfer_mode = kwargs.get("🔧传输方式", "自动")
+        extract_frames = kwargs.get("🎬抽取帧数", 8)
 
         # 验证API密钥
         if not api_key or api_key.strip() == "":
@@ -572,7 +701,8 @@ class ZhipuVisionAIAssistantAnuo:
             video_input=video_input,
             file_path=file_path,
             file_dir=file_dir,
-            transfer_mode=transfer_mode
+            transfer_mode=transfer_mode,
+            extract_frames=extract_frames
         )
 
         # 构建消息列表
@@ -639,3 +769,7 @@ class ZhipuVisionAIAssistantAnuo:
                 friendly_error = f"❌ API 调用失败：\n\n{error_msg}"
 
             return friendly_error, f"状态: 失败\n模型: {model}\n输入信息:\n{input_info}\n错误: {error_msg}"
+
+
+# 节点注册信息
+__all__ = ['ZhipuAIAssistantAnuo', 'ZhipuVisionAIAssistantAnuo']

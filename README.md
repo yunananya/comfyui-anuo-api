@@ -97,8 +97,9 @@ pip install zhipuai -i https://pypi.tuna.tsinghua.edu.cn/simple
 | 🤖模型 | 选择要使用的视觉模型 |
 | 📝文本提示 | 发送给AI的文本提示/问题 |
 | 🎯系统提示词 | 定义AI的角色和行为 |
-| 🖼️图像 | 图像文件路径 |
-| 🎬视频 | 视频文件路径 |
+| 🖼️图像 | **ComfyUI图像输入端点**（可连接Load Image、KSampler等节点） |
+| 🎬视频 | **ComfyUI视频输入端点**（可连接Load Video等视频节点） |
+| 🎬抽取帧数 | 从视频中抽取的帧数（1-100帧，默认8） |
 | 📁文件路径 | 自定义文件路径（支持图片、视频、文档） |
 | 📁文件目录 | 自定义文件目录，自动读取目录下的文件 |
 | 🔧传输方式 | 图像/视频的传输方式（自动/Base64/URL） |
@@ -106,6 +107,10 @@ pip install zhipuai -i https://pypi.tuna.tsinghua.edu.cn/simple
 | 🎲核采样 | 核采样参数，控制输出多样性 |
 | 📏最大Token数 | 生成内容的最大长度 |
 | ♾️启用流式输出 | 是否启用流式输出 |
+
+**注意**：
+- 🖼️图像输入端点可以直接连接ComfyUI中的图像节点（如Load Image、VAE Decode、KSampler等）
+- 🎬视频输入端点可以直接连接ComfyUI中的视频节点（如Load Video、VHS_Load Video等）
 
 ### 4. 输出说明
 
