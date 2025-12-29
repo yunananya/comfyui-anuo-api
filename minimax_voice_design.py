@@ -199,6 +199,7 @@ class MiniMaxVoiceDesignNode:
             # 处理 hex 编码的音频数据
             print(f"[MiniMax-VoiceDesign] 开始处理音频数据")
             print(f"[MiniMax-VoiceDesign] 音频数据长度: {len(trial_audio_hex)} 字符")
+            print(f"[MiniMax-VoiceDesign] 音频数据前100字符: {trial_audio_hex[:100]}")
             
             audio_result = self._process_hex_audio(trial_audio_hex)
             
@@ -245,6 +246,8 @@ class MiniMaxVoiceDesignNode:
             (audio_tensor, sample_rate) 元组，失败返回 None
         """
         try:
+            print(f"[MiniMax-VoiceDesign] _process_hex_audio 开始")
+            
             if not TORCH_AVAILABLE:
                 print("[MiniMax-VoiceDesign] 错误: PyTorch 未安装，无法创建音频张量")
                 return None
@@ -259,6 +262,8 @@ class MiniMaxVoiceDesignNode:
                 print(f"[MiniMax-VoiceDesign] Hex 解码成功，音频数据大小: {len(audio_bytes)} 字节")
             except binascii.Error as e:
                 print(f"[MiniMax-VoiceDesign] Hex 解码失败: {e}")
+                print(f"[MiniMax-VoiceDesign] Hex 字符串长度: {len(hex_audio)}")
+                print(f"[MiniMax-VoiceDesign] Hex 字符串内容: {hex_audio[:200]}")
                 return None
 
             # 使用 BytesIO 读取音频数据
@@ -267,24 +272,28 @@ class MiniMaxVoiceDesignNode:
             # 尝试使用 soundfile 读取音频
             try:
                 audio_data, sample_rate = sf.read(audio_buffer)
-                print(f"[MiniMax-VoiceDesign] 音频读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}")
+                print(f"[MiniMax-VoiceDesign] 音频读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}，数据类型: {audio_data.dtype}")
             except Exception as e:
                 print(f"[MiniMax-VoiceDesign] soundfile 读取失败: {e}")
+                print(f"[MiniMax-VoiceDesign] 错误类型: {type(e).__name__}")
                 # 尝试其他格式
                 try:
                     audio_buffer.seek(0)
                     audio_data, sample_rate = sf.read(audio_buffer, format='WAV')
-                    print(f"[MiniMax-VoiceDesign] WAV 格式读取成功，采样率: {sample_rate} Hz")
+                    print(f"[MiniMax-VoiceDesign] WAV 格式读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}")
                 except Exception as e2:
                     print(f"[MiniMax-VoiceDesign] WAV 格式读取也失败: {e2}")
+                    print(f"[MiniMax-VoiceDesign] 错误类型: {type(e2).__name__}")
                     return None
 
             # 转换为 float32
             if audio_data.dtype != np.float32:
                 audio_data = audio_data.astype(np.float32)
+                print(f"[MiniMax-VoiceDesign] 转换数据类型为 float32")
 
             # 确保音频数据在 [-1.0, 1.0] 范围内
             max_val = np.max(np.abs(audio_data))
+            print(f"[MiniMax-VoiceDesign] 音频最大值: {max_val}")
             if max_val > 1.0:
                 audio_data = audio_data / max_val
                 print(f"[MiniMax-VoiceDesign] 音频数据已归一化，原最大值: {max_val}")
@@ -294,20 +303,24 @@ class MiniMaxVoiceDesignNode:
             if len(audio_data.shape) == 1:
                 # 单声道，添加通道维度
                 audio_data = audio_data.reshape(-1, 1)
+                print(f"[MiniMax-VoiceDesign] 单声道，添加通道维度")
             
             # 转换为 ComfyUI 音频张量格式: (batch_size, samples, channels)
             # 先转置为 (channels, samples)
             audio_data = audio_data.T
+            print(f"[MiniMax-VoiceDesign] 转置后形状: {audio_data.shape}")
             
             # 添加 batch 维度
             audio_tensor = torch.from_numpy(audio_data).unsqueeze(0)
             
-            print(f"[MiniMax-VoiceDesign] 音频张量创建成功，形状: {audio_tensor.shape}")
+            print(f"[MiniMax-VoiceDesign] 音频张量创建成功，形状: {audio_tensor.shape}，数据类型: {audio_tensor.dtype}")
+            print(f"[MiniMax-VoiceDesign] 音频张量范围: [{audio_tensor.min():.3f}, {audio_tensor.max():.3f}]")
             
             return audio_tensor, sample_rate
 
         except Exception as e:
             print(f"[MiniMax-VoiceDesign] 处理音频时出错: {e}")
+            print(f"[MiniMax-VoiceDesign] 错误类型: {type(e).__name__}")
             import traceback
             traceback.print_exc()
             return None

@@ -132,7 +132,7 @@ class MiniMaxTTSNode:
                     "step": 1,
                     "tooltip": "音色调整-音色（磁性/清脆），范围[-100,100]"
                 }),
-                "音效": (["", "spacious_echo", "auditorium_echo", "lofi_telephone", "robotic"], {
+                "音效": (["", "空旷回声", "音乐厅回声", "低保真电话", "机器人"], {
                     "default": "",
                     "tooltip": "音效设置（可选）"
                 }),
@@ -148,17 +148,17 @@ class MiniMaxTTSNode:
             },
         }
 
-    RETURN_TYPES = ("AUDIO", "STRING")
-    RETURN_NAMES = ("音频", "处理信息")
+    RETURN_TYPES = ("AUDIO", "STRING", "STRING")
+    RETURN_NAMES = ("音频", "处理信息", "文件名")
     FUNCTION = "tts"
     CATEGORY = "Anuo-API/MiniMax"
     OUTPUT_NODE = True
 
-    def tts(self, **kwargs) -> Tuple[Tuple, str]:
+    def tts(self, **kwargs) -> Tuple[Tuple, str, str]:
         """
         调用 MiniMax 语音合成 API
 
-        返回: ((audio_tensor, sample_rate), 处理信息)
+        返回: ((audio_tensor, sample_rate), 处理信息, 文件名)
         """
         # 从 kwargs 中提取参数
         api_key = kwargs.get("API密钥", "")
@@ -203,41 +203,44 @@ class MiniMaxTTSNode:
             # 提取实际文本（去掉参数部分）
             text = text[end_param_index + 1:].strip()
             
-            # 分割多个参数 - 支持中文和英文分隔符
-            # 先尝试中文分隔符
-            if '；' in param_part and '：' in param_part:
-                param_pairs = [p.strip() for p in param_part.split('；') if p.strip()]
-                print(f"[MiniMax-TTS] 使用中文分隔符解析，参数对: {param_pairs}")
-            # 再尝试英文分隔符
-            elif ';' in param_part and ':' in param_part:
-                param_pairs = [p.strip() for p in param_part.split(';') if p.strip()]
-                print(f"[MiniMax-TTS] 使用英文分隔符解析，参数对: {param_pairs}")
+            # 分割多个参数 - 支持中文和英文分隔符的混合使用
+            param_pairs = []
+            
+            # 统一分隔符：中文分号和英文分号都替换为英文分号
+            normalized_param = param_part.replace('；', ';')
+            
+            # 按分号分割
+            parts = normalized_param.split(';')
+            
+            # 对每个部分进行处理
+            for part in parts:
+                part = part.strip()
+                if not part:
+                    continue
+                
+                # 统一冒号：中文冒号和英文冒号都替换为英文冒号
+                normalized_part = part.replace('：', ':')
+                
+                # 按冒号分割
+                if ':' in normalized_part:
+                    param_name, param_value = normalized_part.split(':', 1)
+                    param_name = param_name.strip()
+                    param_value = param_value.strip()
+                    
+                    if param_name and param_value:
+                        param_pairs.append(f"{param_name}={param_value}")
+            
+            if param_pairs:
+                print(f"[MiniMax-TTS] 参数解析结果，参数对: {param_pairs}")
             else:
-                # 如果分隔符不匹配，尝试其他方式
-                param_pairs = []
-                print(f"[MiniMax-TTS] 标准分隔符不匹配，尝试混合方式")
-                if '；' in param_part:
-                    parts = param_part.split('；')
-                    for part in parts:
-                        if '：' in part:
-                            param_pairs.append(part.strip())
-                        elif ':' in part:
-                            param_pairs.append(part.strip())
-                elif ';' in param_part:
-                    parts = param_part.split(';')
-                    for part in parts:
-                        if ':' in part:
-                            param_pairs.append(part.strip())
-                print(f"[MiniMax-TTS] 混合方式解析，参数对: {param_pairs}")
+                print(f"[MiniMax-TTS] 未检测到有效参数对")
             
             print(f"[MiniMax-TTS] 开始解析 {len(param_pairs)} 个参数对")
             
             for pair in param_pairs:
-                # 支持中文和英文冒号
-                if '：' in pair:
-                    param_name, param_value = pair.split('：', 1)
-                elif ':' in pair:
-                    param_name, param_value = pair.split(':', 1)
+                # 使用等号分割
+                if '=' in pair:
+                    param_name, param_value = pair.split('=', 1)
                 else:
                     print(f"[MiniMax-TTS] 跳过无效参数对: {pair}")
                     continue
@@ -328,12 +331,12 @@ class MiniMaxTTSNode:
         # 验证API密钥
         if not api_key or api_key.strip() == "":
             error_msg = "错误：请输入有效的 API Key！\n\n获取方式：\n访问 https://platform.minimaxi.com/ 注册并获取 API Key"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
 
         # 验证文本
         if not text or text.strip() == "":
             error_msg = "错误：请输入要合成的文本！"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
 
         # 构建 voice_setting
         voice_setting = {
@@ -366,7 +369,15 @@ class MiniMaxTTSNode:
         if voice_modify_timbre != 0:
             voice_modify["timbre"] = voice_modify_timbre
         if sound_effects:
-            voice_modify["sound_effects"] = sound_effects
+            # 将中文音效映射到英文API参数
+            sound_effects_map = {
+                "空旷回声": "spacious_echo",
+                "音乐厅回声": "auditorium_echo",
+                "低保真电话": "lofi_telephone",
+                "机器人": "robotic"
+            }
+            sound_effects_api = sound_effects_map.get(sound_effects, sound_effects)
+            voice_modify["sound_effects"] = sound_effects_api
 
         # 构建请求体 - 使用官方文档的格式
         request_data = {
@@ -419,7 +430,7 @@ class MiniMaxTTSNode:
                 error_msg = "错误：API返回空响应\n\n可能原因：\n1. API Key 无效\n2. API 地址错误\n3. 网络连接问题"
                 error_info = f"状态: 失败\n错误: 空响应"
                 print(f"[MiniMax-TTS] API返回空响应")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg
+                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
             
             response.raise_for_status()
 
@@ -430,7 +441,7 @@ class MiniMaxTTSNode:
                 if result is None:
                     error_msg = f"错误：SSE响应解析失败\n\n原始响应内容：\n{response_text[:1000]}"
                     error_info = f"状态: 失败\n错误: SSE响应解析失败"
-                    return {"waveform": None, "sample_rate": sample_rate}, error_msg
+                    return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
             else:
                 # 非流式输出：解析标准 JSON
                 try:
@@ -440,7 +451,7 @@ class MiniMaxTTSNode:
                     error_info = f"状态: 失败\n错误: JSON解析失败"
                     print(f"[MiniMax-TTS] JSON解析错误: {e}")
                     print(f"[MiniMax-TTS] 原始响应: {response_text}")
-                    return {"waveform": None, "sample_rate": sample_rate}, error_msg
+                    return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
 
             # 打印完整响应用于调试
             print(f"[MiniMax-TTS] 完整响应: {json.dumps(result, ensure_ascii=False)}")
@@ -498,18 +509,34 @@ class MiniMaxTTSNode:
                 error_msg = f"错误：响应中未找到音频数据（URL或hex）\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
                 error_info = f"状态: 失败\n错误: 未找到音频数据"
                 print(f"[MiniMax-TTS] {error_msg}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_info
+                return {"waveform": None, "sample_rate": sample_rate}, error_info, ""
             
             # 检查是否失败
             if audio_result is None:
                 error_msg = "错误：音频处理失败"
                 error_info = f"状态: 失败\n错误: 音频处理失败\n\n请检查控制台日志获取详细信息"
                 print(f"[MiniMax-TTS] {error_msg}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg
+                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
 
             audio_tensor, audio_sample_rate, saved_path = audio_result
             
             print(f"[MiniMax-TTS] 音频处理结果 - 张量类型: {type(audio_tensor)}, 形状: {audio_tensor.shape if audio_tensor is not None else 'None'}")
+            
+            # 生成文件名（不包含扩展名）
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            import re
+            clean_text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
+            clean_text = clean_text[:20] if len(clean_text) > 20 else clean_text
+            if not clean_text:
+                clean_text = "audio"
+            
+            # 处理文件名前缀，保留完整路径
+            # 统一使用正斜杠作为分隔符
+            normalized_prefix = filename_prefix.replace('\\', '/')
+            # 去除首尾的空格和斜杠
+            normalized_prefix = normalized_prefix.strip().strip('/')
+            
+            filename = f"{normalized_prefix}_{clean_text}_{timestamp}"
             
             # 根据是否保存文件生成不同的处理信息
             if enable_stream:
@@ -518,6 +545,7 @@ class MiniMaxTTSNode:
                 process_info = f"状态: 成功\n模型: {model}\n音频长度: {extra_info.get('audio_length', 0)} ms\n采样率: {audio_sample_rate} Hz\n字数: {extra_info.get('word_count', 0)}\n保存路径: {saved_path}"
 
             print(f"[MiniMax-TTS] 语音合成成功，音频张量形状: {audio_tensor.shape}")
+            print(f"[MiniMax-TTS] 生成文件名: {filename}")
             
             audio_dict = {
                 "waveform": audio_tensor,
@@ -525,20 +553,20 @@ class MiniMaxTTSNode:
             }
             
             print(f"[MiniMax-TTS] 返回 audio_dict - waveform 类型: {type(audio_dict['waveform'])}")
-            return audio_dict, process_info
+            return audio_dict, process_info, filename
 
         except requests.exceptions.Timeout:
             error_msg = "错误：请求超时！\n\n可能原因：\n1. 网络连接不稳定\n2. API 服务器响应缓慢\n3. 文本内容过长"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
         except requests.exceptions.HTTPError as e:
             error_msg = f"错误：HTTP错误：{e.response.status_code}\n\n请检查：\n1. API Key 是否正确\n2. API 地址是否正确\n3. 账户余额是否充足"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
         except Exception as e:
             error_msg = f"错误：API调用失败：\n\n{str(e)}"
             print(f"[MiniMax-TTS] 错误: {e}")
             import traceback
             traceback.print_exc()
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
 
     def _download_and_convert_audio(self, audio_url: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_tts", save_file: bool = True) -> Optional[Tuple]:
         """
