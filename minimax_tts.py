@@ -179,6 +179,87 @@ class MiniMaxTTSNode:
         sample_rate = int(sample_rate_str)
         bitrate = int(bitrate_str)
 
+        # 解析文本开头的参数注释（格式：*参数名：参数值；*）
+        # 提取参数并修改对应的节点参数
+        text = text.strip()
+        
+        # 检查文本是否以 * 开头和结尾
+        if text.startswith('*') and '*' in text[1:]:
+            # 找到第二个 * 的位置
+            end_param_index = text.find('*', 1)
+            
+            # 提取参数部分（去掉前后的 *）
+            param_part = text[1:end_param_index]
+            
+            # 提取实际文本（去掉参数部分）
+            text = text[end_param_index + 1:].strip()
+            
+            # 分割多个参数
+            param_pairs = [p.strip() for p in param_part.split('；') if p.strip()]
+            
+            for pair in param_pairs:
+                if '：' in pair:
+                    param_name, param_value = pair.split('：', 1)
+                    param_name = param_name.strip()
+                    param_value = param_value.strip()
+                    
+                    # 根据参数名修改对应的节点参数
+                    if param_name == "情感":
+                        emotion = param_value
+                    elif param_name == "语速":
+                        try:
+                            speed = float(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "音量":
+                        try:
+                            vol = float(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "音调":
+                        try:
+                            pitch = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "声音ID":
+                        voice_id = param_value
+                    elif param_name == "音色调整-音高":
+                        try:
+                            voice_modify_pitch = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "音色调整-强度":
+                        try:
+                            voice_modify_intensity = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "音色调整-音色":
+                        try:
+                            voice_modify_timbre = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "音效":
+                        sound_effects = param_value
+                    elif param_name == "采样率":
+                        try:
+                            sample_rate = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "比特率":
+                        try:
+                            bitrate = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "格式":
+                        audio_format = param_value
+                    elif param_name == "声道数":
+                        try:
+                            channel = int(param_value)
+                        except ValueError:
+                            pass
+                    elif param_name == "文件名前缀":
+                        filename_prefix = param_value
+        
         # 验证API密钥
         if not api_key or api_key.strip() == "":
             error_msg = "错误：请输入有效的 API Key！\n\n获取方式：\n访问 https://platform.minimaxi.com/ 注册并获取 API Key"
