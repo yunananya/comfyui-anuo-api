@@ -4,20 +4,24 @@ MiniMax语音合成节点 - Anuo
 """
 
 import json
-import base64
-import io
 import requests
 import os
+import io
+import numpy as np
 from datetime import datetime
 from typing import Dict, Any, Tuple, Optional
 
 try:
-    import numpy as np
     import torch
-    from PIL import Image
     TORCH_AVAILABLE = True
 except ImportError:
     TORCH_AVAILABLE = False
+
+try:
+    import soundfile as sf
+    SOUNDFILE_AVAILABLE = True
+except ImportError:
+    SOUNDFILE_AVAILABLE = False
 
 
 class MiniMaxTTSNode:
@@ -28,7 +32,7 @@ class MiniMaxTTSNode:
     - 调用 MiniMax 语音合成 API
     - 支持多种语音模型
     - 支持自定义语音设置
-    - 支持流式和非流式输出
+    - 自动下载并保存音频文件
     """
 
     @classmethod
@@ -36,106 +40,102 @@ class MiniMaxTTSNode:
         """定义节点输入类型"""
         return {
             "required": {
-                "🔑API密钥": ("STRING", {
+                "API密钥": ("STRING", {
                     "default": "",
                     "multiline": False,
                     "tooltip": "MiniMax API密钥，从 https://platform.minimaxi.com/ 获取"
                 }),
-                "🌐API地址": ("STRING", {
+                "API地址": ("STRING", {
                     "default": "https://api.minimaxi.com/v1/t2a_v2",
                     "multiline": False,
                     "tooltip": "API地址：t2a_v2(同步）、t2a_async_v2(异步）"
                 }),
-                "🤖模型": (["speech-2.6-hd", "speech-2.6-turbo", "speech-02-hd", "speech-02-turbo", "speech-01-hd", "speech-01-turbo"], {
+                "模型": (["speech-2.6-hd", "speech-2.6-turbo", "speech-02-hd", "speech-02-turbo", "speech-01-hd", "speech-01-turbo"], {
                     "default": "speech-2.6-hd",
                     "tooltip": "选择要使用的语音合成模型"
                 }),
-                "📝文本": ("STRING", {
+                "文本": ("STRING", {
                     "default": "今天是不是很开心呀，当然了！",
                     "multiline": True,
                     "tooltip": "要合成语音的文本内容"
                 }),
-                "🎤声音ID": ("STRING", {
+                "声音ID": ("STRING", {
                     "default": "male-qn-qingse",
                     "multiline": False,
                     "tooltip": "声音ID，如 male-qn-qingse, female-shaonv 等"
                 }),
-                "🎤语速": ("FLOAT", {
+                "语速": ("FLOAT", {
                     "default": 1.0,
                     "min": 0.5,
                     "max": 2.0,
                     "step": 0.1,
                     "tooltip": "语音播放速度，1.0为正常速度"
                 }),
-                "🔊音量": ("FLOAT", {
+                "音量": ("FLOAT", {
                     "default": 1.0,
                     "min": 0.1,
                     "max": 10.0,
                     "step": 0.1,
                     "tooltip": "语音音量，1.0为正常音量，范围(0,10]"
                 }),
-                "🎵音调": ("INT", {
+                "音调": ("INT", {
                     "default": 0,
                     "min": -12,
                     "max": 12,
                     "step": 1,
                     "tooltip": "音调调整，0为正常，负值降低，正值升高"
                 }),
-                "😊情感": (["", "happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm"], {
+                "情感": (["", "happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm"], {
                     "default": "",
                     "tooltip": "语音情感（可选），留空为默认"
                 }),
             },
             "optional": {
-                "🎵采样率": (["8000", "16000", "22050", "24000", "32000", "44100"], {
+                "采样率": (["8000", "16000", "22050", "24000", "32000", "44100"], {
                     "default": "32000",
                     "tooltip": "音频采样率"
                 }),
-                "🎵比特率": (["32000", "64000", "128000", "256000"], {
+                "比特率": (["32000", "64000", "128000", "256000"], {
                     "default": "128000",
                     "tooltip": "音频比特率（仅mp3格式生效）"
                 }),
-                "🎵格式": (["mp3", "pcm", "flac"], {
+                "格式": (["mp3", "pcm", "flac"], {
                     "default": "mp3",
                     "tooltip": "音频输出格式"
                 }),
-                "🎵声道数": ("INT", {
+                "声道数": ("INT", {
                     "default": 2,
                     "min": 1,
                     "max": 2,
                     "step": 1,
                     "tooltip": "音频声道数，1=单声道，2=双声道"
                 }),
-                "🎛️音色调整-音高": ("INT", {
+                "音色调整-音高": ("INT", {
                     "default": 0,
                     "min": -100,
                     "max": 100,
                     "step": 1,
                     "tooltip": "音色调整-音高，范围[-100,100]"
                 }),
-                "🎛️音色调整-强度": ("INT", {
+                "音色调整-强度": ("INT", {
                     "default": 0,
                     "min": -100,
                     "max": 100,
                     "step": 1,
                     "tooltip": "音色调整-强度，范围[-100,100]"
                 }),
-                "🎛️音色调整-音色": ("INT", {
+                "音色调整-音色": ("INT", {
                     "default": 0,
                     "min": -100,
                     "max": 100,
                     "step": 1,
                     "tooltip": "音色调整-音色（磁性/清脆），范围[-100,100]"
                 }),
-                "🎛️音效": (["", "spacious_echo", "auditorium_echo", "lofi_telephone", "robotic"], {
+                "音效": (["", "spacious_echo", "auditorium_echo", "lofi_telephone", "robotic"], {
                     "default": "",
                     "tooltip": "音效设置（可选）"
                 }),
-                "📄输出格式": (["", "url"], {
-                    "default": "url",
-                    "tooltip": "异步API输出格式：url=下载链接"
-                }),
-                "📁文件名前缀": ("STRING", {
+                "文件名前缀": ("STRING", {
                     "default": "minimax_tts",
                     "multiline": False,
                     "tooltip": "输出音频文件的前缀，文件将保存到 output 目录"
@@ -143,38 +143,37 @@ class MiniMaxTTSNode:
             },
         }
 
-    RETURN_TYPES = ("STRING", "STRING")
-    RETURN_NAMES = ("音频URL", "处理信息")
+    RETURN_TYPES = ("AUDIO", "STRING")
+    RETURN_NAMES = ("音频", "处理信息")
     FUNCTION = "tts"
     CATEGORY = "Anuo-API/MiniMax"
     OUTPUT_NODE = True
 
-    def tts(self, **kwargs) -> Tuple[str, str]:
+    def tts(self, **kwargs) -> Tuple[Tuple, str]:
         """
         调用 MiniMax 语音合成 API
 
-        返回: (音频URL, 处理信息)
+        返回: ((audio_tensor, sample_rate), 处理信息)
         """
-        # 从 kwargs 中提取参数（中文键名）
-        api_key = kwargs.get("🔑API密钥", "")
-        api_url = kwargs.get("🌐API地址", "https://api.minimaxi.com/v1/t2a_v2")
-        model = kwargs.get("🤖模型", "speech-2.6-hd")
-        text = kwargs.get("📝文本", "")
-        voice_id = kwargs.get("🎤声音ID", "male-qn-qingse")
-        speed = kwargs.get("🎤语速", 1.0)
-        vol = kwargs.get("🔊音量", 1.0)
-        pitch = kwargs.get("🎵音调", 0)
-        emotion = kwargs.get("😊情感", "")
-        sample_rate_str = kwargs.get("🎵采样率", "32000")
-        bitrate_str = kwargs.get("🎵比特率", "128000")
-        audio_format = kwargs.get("🎵格式", "mp3")
-        channel = kwargs.get("🎵声道数", 2)
-        voice_modify_pitch = kwargs.get("🎛️音色调整-音高", 0)
-        voice_modify_intensity = kwargs.get("🎛️音色调整-强度", 0)
-        voice_modify_timbre = kwargs.get("🎛️音色调整-音色", 0)
-        sound_effects = kwargs.get("🎛️音效", "")
-        output_format = kwargs.get("📄输出格式", "url")
-        filename_prefix = kwargs.get("📁文件名前缀", "minimax_tts")
+        # 从 kwargs 中提取参数
+        api_key = kwargs.get("API密钥", "")
+        api_url = kwargs.get("API地址", "https://api.minimaxi.com/v1/t2a_v2")
+        model = kwargs.get("模型", "speech-2.6-hd")
+        text = kwargs.get("文本", "")
+        voice_id = kwargs.get("声音ID", "male-qn-qingse")
+        speed = kwargs.get("语速", 1.0)
+        vol = kwargs.get("音量", 1.0)
+        pitch = kwargs.get("音调", 0)
+        emotion = kwargs.get("情感", "")
+        sample_rate_str = kwargs.get("采样率", "32000")
+        bitrate_str = kwargs.get("比特率", "128000")
+        audio_format = kwargs.get("格式", "mp3")
+        channel = kwargs.get("声道数", 2)
+        voice_modify_pitch = kwargs.get("音色调整-音高", 0)
+        voice_modify_intensity = kwargs.get("音色调整-强度", 0)
+        voice_modify_timbre = kwargs.get("音色调整-音色", 0)
+        sound_effects = kwargs.get("音效", "")
+        filename_prefix = kwargs.get("文件名前缀", "minimax_tts")
 
         # 转换字符串参数为整数
         sample_rate = int(sample_rate_str)
@@ -182,13 +181,13 @@ class MiniMaxTTSNode:
 
         # 验证API密钥
         if not api_key or api_key.strip() == "":
-            error_msg = "❌ 错误：请输入有效的 API Key！\n\n获取方式：\n访问 https://platform.minimaxi.com/ 注册并获取 API Key"
-            return "", error_msg
+            error_msg = "错误：请输入有效的 API Key！\n\n获取方式：\n访问 https://platform.minimaxi.com/ 注册并获取 API Key"
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
         # 验证文本
         if not text or text.strip() == "":
-            error_msg = "❌ 错误：请输入要合成的文本！"
-            return "", error_msg
+            error_msg = "错误：请输入要合成的文本！"
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
         # 构建 voice_setting
         voice_setting = {
@@ -260,10 +259,10 @@ class MiniMaxTTSNode:
             
             # 检查响应是否为空
             if not response_text.strip():
-                error_msg = "❌ API返回空响应\n\n可能原因：\n1. API Key 无效\n2. API 地址错误\n3. 网络连接问题"
+                error_msg = "错误：API返回空响应\n\n可能原因：\n1. API Key 无效\n2. API 地址错误\n3. 网络连接问题"
                 error_info = f"状态: 失败\n错误: 空响应"
                 print(f"[MiniMax-TTS] API返回空响应")
-                return "", error_msg
+                return {"waveform": None, "sample_rate": sample_rate}, error_msg
             
             response.raise_for_status()
 
@@ -271,11 +270,11 @@ class MiniMaxTTSNode:
             try:
                 result = response.json()
             except Exception as e:
-                error_msg = f"❌ JSON解析失败：{str(e)}\n\n原始响应内容：\n{response_text[:1000]}"
+                error_msg = f"错误：JSON解析失败：{str(e)}\n\n原始响应内容：\n{response_text[:1000]}"
                 error_info = f"状态: 失败\n错误: JSON解析失败"
                 print(f"[MiniMax-TTS] JSON解析错误: {e}")
                 print(f"[MiniMax-TTS] 原始响应: {response_text}")
-                return "", error_msg
+                return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
             # 打印完整响应用于调试
             print(f"[MiniMax-TTS] 完整响应: {json.dumps(result, ensure_ascii=False)}")
@@ -287,7 +286,7 @@ class MiniMaxTTSNode:
                 error_msg = f"API返回错误: {error_detail}"
                 error_info = f"状态: 失败\n错误: {error_detail}"
                 print(f"[MiniMax-TTS] {error_msg}")
-                return "", error_info
+                return {"waveform": None, "sample_rate": sample_rate}, error_info
 
             # 获取音频 URL
             # MiniMax API 返回格式: { "base_resp": {...}, "data": { "audio": "URL" } }
@@ -301,32 +300,254 @@ class MiniMaxTTSNode:
 
             # 如果没有找到音频 URL
             if not audio_url:
-                error_msg = f"❌ 响应中未找到音频URL\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
+                error_msg = f"错误：响应中未找到音频URL\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
                 error_info = f"状态: 失败\n错误: 未找到音频URL"
                 print(f"[MiniMax-TTS] {error_msg}")
-                return "", error_info
+                return {"waveform": None, "sample_rate": sample_rate}, error_info
 
             # 获取额外信息
             if "extra_info" in result:
                 extra_info = result.get("extra_info", {})
 
-            process_info = f"状态: 成功\n模型: {model}\n音频URL: {audio_url}\nURL有效期: 24小时\n音频长度: {extra_info.get('audio_length', 0)} ms\n采样率: {extra_info.get('audio_sample_rate', 0)} Hz\n字数: {extra_info.get('word_count', 0)}"
+            # 下载音频文件
+            print(f"[MiniMax-TTS] 开始下载音频: {audio_url}")
+            print(f"[MiniMax-TTS] 参数 - 采样率: {sample_rate}, 格式: {audio_format}, 文件名前缀: {filename_prefix}")
+            audio_result = self._download_and_convert_audio(audio_url, sample_rate, audio_format, filename_prefix)
+            
+            # 检查是否失败（None 或空字符串）
+            if audio_result is None or audio_result == "":
+                error_msg = "错误：音频下载或转换失败"
+                error_info = f"状态: 失败\n错误: 音频下载或转换失败\n\n请检查控制台日志获取详细信息"
+                print(f"[MiniMax-TTS] {error_msg}")
+                return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
-            print(f"[MiniMax-TTS] 语音合成成功，音频URL: {audio_url}")
-            return audio_url, process_info
+            audio_tensor, audio_sample_rate, saved_path = audio_result
+            process_info = f"状态: 成功\n模型: {model}\n音频URL: {audio_url}\nURL有效期: 24小时\n音频长度: {extra_info.get('audio_length', 0)} ms\n采样率: {audio_sample_rate} Hz\n字数: {extra_info.get('word_count', 0)}\n保存路径: {saved_path}"
+
+            print(f"[MiniMax-TTS] 语音合成成功，音频张量形状: {audio_tensor.shape}")
+            
+            audio_dict = {
+                "waveform": audio_tensor,
+                "sample_rate": audio_sample_rate
+            }
+            
+            return audio_dict, process_info
 
         except requests.exceptions.Timeout:
-            error_msg = "❌ 请求超时！\n\n可能原因：\n1. 网络连接不稳定\n2. API 服务器响应缓慢\n3. 文本内容过长"
-            return "", error_msg
+            error_msg = "错误：请求超时！\n\n可能原因：\n1. 网络连接不稳定\n2. API 服务器响应缓慢\n3. 文本内容过长"
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg
         except requests.exceptions.HTTPError as e:
-            error_msg = f"❌ HTTP错误：{e.response.status_code}\n\n请检查：\n1. API Key 是否正确\n2. API 地址是否正确\n3. 账户余额是否充足"
-            return "", error_msg
+            error_msg = f"错误：HTTP错误：{e.response.status_code}\n\n请检查：\n1. API Key 是否正确\n2. API 地址是否正确\n3. 账户余额是否充足"
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg
         except Exception as e:
-            error_msg = f"❌ API调用失败：\n\n{str(e)}"
+            error_msg = f"错误：API调用失败：\n\n{str(e)}"
             print(f"[MiniMax-TTS] 错误: {e}")
             import traceback
             traceback.print_exc()
-            return "", error_msg
+            return {"waveform": None, "sample_rate": sample_rate}, error_msg
+
+    def _download_and_convert_audio(self, audio_url: str, target_sample_rate: int, audio_format: str, filename_prefix: str = "minimax_tts") -> Optional[Tuple]:
+        """
+        下载并转换音频为 ComfyUI 音频张量格式，并保存到本地
+
+        ComfyUI 音频张量格式:
+        - 形状: (batch_size, samples, channels) 或 (batch_size, samples)
+        - 数据类型: float32
+        - 数值范围: [-1.0, 1.0]
+        - batch_size: 通常为 1
+        - samples: 音频样本数
+        - channels: 声道数 (1=单声道, 2=双声道)
+
+        Args:
+            audio_url: 音频下载 URL
+            target_sample_rate: 目标采样率
+            audio_format: 音频格式
+            filename_prefix: 文件名前缀
+
+        Returns:
+            (audio_tensor, sample_rate, saved_path) 元组，失败返回 None
+        """
+        try:
+            if not TORCH_AVAILABLE:
+                print("[MiniMax-TTS] 错误: PyTorch 未安装，无法创建音频张量")
+                return None
+            
+            if not SOUNDFILE_AVAILABLE:
+                print("[MiniMax-TTS] 错误: soundfile 未安装，无法读取音频文件")
+                return None
+
+            # 下载音频
+            print(f"[MiniMax-TTS] 正在下载音频: {audio_url}")
+            response = requests.get(audio_url, timeout=60)
+            response.raise_for_status()
+            audio_bytes = response.content
+            print(f"[MiniMax-TTS] 音频下载完成，大小: {len(audio_bytes)} 字节")
+
+            # 使用 BytesIO 读取音频数据
+            audio_buffer = io.BytesIO(audio_bytes)
+            
+            # 使用 soundfile 读取音频
+            # soundfile.read 返回 (audio_data, sample_rate)
+            # audio_data 形状: (samples, channels) 或 (samples,) 对于单声道
+            audio_data, original_sample_rate = sf.read(audio_buffer)
+            print(f"[MiniMax-TTS] 原始音频: 采样率={original_sample_rate} Hz, 形状={audio_data.shape}, 数据类型={audio_data.dtype}")
+
+            # 如果需要重采样，使用高质量的重采样方法
+            if original_sample_rate != target_sample_rate:
+                print(f"[MiniMax-TTS] 需要重采样: {original_sample_rate} Hz -> {target_sample_rate} Hz")
+                try:
+                    # 尝试使用 resampy 进行高质量重采样
+                    import resampy
+                    num_samples = int(len(audio_data) * target_sample_rate / original_sample_rate)
+                    if len(audio_data.shape) == 1:
+                        audio_data = resampy.resample(audio_data, original_sample_rate, target_sample_rate)
+                    else:
+                        audio_data = resampy.resample(audio_data, original_sample_rate, target_sample_rate, axis=0)
+                    print(f"[MiniMax-TTS] 使用 resampy 重采样完成，新形状: {audio_data.shape}")
+                except ImportError:
+                    # 如果没有 resampy，使用 scipy.signal.resample
+                    print(f"[MiniMax-TTS] resampy 未安装，使用 scipy 重采样")
+                    from scipy import signal
+                    num_samples = int(len(audio_data) * target_sample_rate / original_sample_rate)
+                    audio_data = signal.resample(audio_data, num_samples)
+                    print(f"[MiniMax-TTS] 使用 scipy 重采样完成，新形状: {audio_data.shape}")
+            else:
+                print(f"[MiniMax-TTS] 采样率匹配，无需重采样")
+
+            # 确保音频数据是 float32 类型
+            if audio_data.dtype != np.float32:
+                audio_data = audio_data.astype(np.float32)
+                print(f"[MiniMax-TTS] 转换数据类型为 float32")
+
+            # 检查音频范围，只在必要时进行归一化
+            max_val = np.max(np.abs(audio_data))
+            print(f"[MiniMax-TTS] 音频最大值: {max_val:.6f}")
+            
+            # 只有当音频明显超出正常范围时才归一化
+            # 正常的 float32 音频数据通常在 [-1.0, 1.0] 范围内
+            if max_val > 10.0:
+                print(f"[MiniMax-TTS] 音频值异常，进行归一化，原始最大值: {max_val}")
+                audio_data = audio_data / max_val
+            elif max_val > 1.0 and max_val <= 10.0:
+                # 轻微超出范围，可能是整数格式，进行适度归一化
+                print(f"[MiniMax-TTS] 音频值轻微超出范围，进行适度归一化，原始最大值: {max_val}")
+                audio_data = audio_data / max_val
+            else:
+                print(f"[MiniMax-TTS] 音频范围正常，无需归一化")
+
+            # 处理维度
+            # 如果是单声道，确保形状为 (samples,)
+            if len(audio_data.shape) == 2 and audio_data.shape[1] == 1:
+                audio_data = audio_data.squeeze(axis=1)
+                print(f"[MiniMax-TTS] 移除单声道维度，新形状: {audio_data.shape}")
+
+            # 转换为 PyTorch 张量
+            audio_tensor = torch.from_numpy(audio_data)
+
+            # 添加 batch 维度 (1, samples) 或 (1, samples, channels)
+            if len(audio_tensor.shape) == 1:
+                # 单声道: (samples,) -> (1, samples)
+                audio_tensor = audio_tensor.unsqueeze(0)
+                print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape} (单声道)")
+            else:
+                # 多声道: (samples, channels) -> (1, samples, channels)
+                audio_tensor = audio_tensor.unsqueeze(0)
+                print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape} (多声道)")
+
+            print(f"[MiniMax-TTS] 音频张量转换完成: 形状={audio_tensor.shape}, 数据类型={audio_tensor.dtype}, 范围=[{audio_tensor.min():.3f}, {audio_tensor.max():.3f}]")
+
+            # 保存音频文件到本地
+            saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, filename_prefix, audio_format)
+            
+            return audio_tensor, target_sample_rate, saved_path
+
+        except ImportError as e:
+            print(f"[MiniMax-TTS] 导入错误: {e}")
+            print(f"[MiniMax-TTS] 请安装必要的依赖: pip install scipy soundfile")
+            return None
+        except Exception as e:
+            print(f"[MiniMax-TTS] 下载或转换音频失败: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, filename_prefix: str, audio_format: str) -> str:
+        """
+        保存音频张量到本地文件
+
+        Args:
+            audio_tensor: 音频张量
+            sample_rate: 采样率
+            filename_prefix: 文件名前缀
+            audio_format: 音频格式
+
+        Returns:
+            保存的文件绝对路径
+        """
+        try:
+            print(f"[MiniMax-TTS] 开始保存音频文件")
+            print(f"[MiniMax-TTS] 音频张量形状: {audio_tensor.shape}, 数据类型: {audio_tensor.dtype}")
+            
+            # 获取 ComfyUI 的 output 目录
+            output_dir = os.environ.get('COMFYUI_OUTPUT_DIR', None)
+            print(f"[MiniMax-TTS] 环境变量 COMFYUI_OUTPUT_DIR: {output_dir}")
+            
+            # 如果环境变量不存在，尝试从当前目录推断
+            if output_dir is None:
+                # 检查是否在 custom_nodes 目录下
+                current_dir = os.path.dirname(os.path.abspath(__file__))
+                print(f"[MiniMax-TTS] 当前目录: {current_dir}")
+                if 'custom_nodes' in current_dir:
+                    # 从 custom_nodes 目录向上两级到 ComfyUI 根目录
+                    comfyui_root = os.path.dirname(os.path.dirname(current_dir))
+                    output_dir = os.path.join(comfyui_root, 'output')
+                    print(f"[MiniMax-TTS] 检测到 custom_nodes 目录，ComfyUI 根目录: {comfyui_root}")
+                else:
+                    # 默认使用当前目录下的 output
+                    output_dir = os.path.join(current_dir, 'output')
+                    print(f"[MiniMax-TTS] 使用默认 output 目录: {output_dir}")
+            
+            # 确保 output 目录存在
+            os.makedirs(output_dir, exist_ok=True)
+            print(f"[MiniMax-TTS] Output 目录: {output_dir}")
+            
+            # 生成带时间戳的文件名
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            filename = f"{filename_prefix}_{timestamp}.{audio_format}"
+            file_path = os.path.join(output_dir, filename)
+            print(f"[MiniMax-TTS] 目标文件路径: {file_path}")
+            
+            # 将张量转换回 numpy 数组
+            if len(audio_tensor.shape) == 3:
+                # (1, samples, channels) -> (samples, channels)
+                audio_np = audio_tensor.squeeze(0).numpy()
+                print(f"[MiniMax-TTS] 张量形状 (1, samples, channels) -> (samples, channels)")
+            elif len(audio_tensor.shape) == 2:
+                # (1, samples) -> (samples,)
+                audio_np = audio_tensor.squeeze(0).numpy()
+                print(f"[MiniMax-TTS] 张量形状 (1, samples) -> (samples,)")
+            else:
+                # (samples,)
+                audio_np = audio_tensor.numpy()
+                print(f"[MiniMax-TTS] 张量形状 (samples,)")
+            
+            print(f"[MiniMax-TTS] NumPy 数组形状: {audio_np.shape}, 数据类型: {audio_np.dtype}")
+            
+            # 使用 soundfile 保存音频
+            print(f"[MiniMax-TTS] 开始写入音频文件，格式: {audio_format}, 采样率: {sample_rate}")
+            sf.write(file_path, audio_np, sample_rate)
+            
+            print(f"[MiniMax-TTS] 音频文件已成功保存: {file_path}")
+            
+            # 返回绝对路径
+            return os.path.abspath(file_path)
+            
+        except Exception as e:
+            print(f"[MiniMax-TTS] 保存音频文件失败: {e}")
+            print(f"[MiniMax-TTS] 错误类型: {type(e).__name__}")
+            import traceback
+            traceback.print_exc()
+            return None
 
 
 # 节点注册信息
