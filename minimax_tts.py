@@ -85,7 +85,7 @@ class MiniMaxTTSNode:
                     "step": 1,
                     "tooltip": "音调调整，0为正常，负值降低，正值升高"
                 }),
-                "情感": (["", "happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm"], {
+                "情感": (["", "开心", "悲伤", "生气", "害怕", "厌恶", "惊讶", "平静"], {
                     "default": "",
                     "tooltip": "语音情感（可选），留空为默认"
                 }),
@@ -198,7 +198,18 @@ class MiniMaxTTSNode:
         }
         # 如果指定了情感，添加到 voice_setting
         if emotion:
-            voice_setting["emotion"] = emotion
+            # 将中文情感映射到英文API参数
+            emotion_map = {
+                "开心": "happy",
+                "悲伤": "sad",
+                "生气": "angry",
+                "害怕": "fearful",
+                "厌恶": "disgusted",
+                "惊讶": "surprised",
+                "平静": "calm"
+            }
+            emotion_api = emotion_map.get(emotion, emotion)
+            voice_setting["emotion"] = emotion_api
 
         # 构建 voice_modify（如果有非默认值）
         voice_modify = {}
