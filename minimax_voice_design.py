@@ -33,7 +33,6 @@ class MiniMaxVoiceDesignNode:
     - 调用 MiniMax 音色设计 API
     - 根据文本描述生成自定义音色
     - 生成试听音频
-    - 保存音频文件
     """
 
     @classmethod
@@ -72,11 +71,6 @@ class MiniMaxVoiceDesignNode:
                     "default": False,
                     "tooltip": "是否在合成试听音频的末尾添加音频节奏标识"
                 }),
-                "文件名前缀": ("STRING", {
-                    "default": "minimax_voice_design",
-                    "multiline": False,
-                    "tooltip": "输出音频文件的前缀，文件将保存到 output 目录"
-                }),
             },
         }
 
@@ -99,7 +93,6 @@ class MiniMaxVoiceDesignNode:
         preview_text = kwargs.get("试听文本", "")
         voice_id = kwargs.get("自定义VoiceID", "")
         aigc_watermark = kwargs.get("添加音频节奏标识", False)
-        filename_prefix = kwargs.get("文件名前缀", "minimax_voice_design")
 
         # 验证API密钥
         if not api_key or api_key.strip() == "":
@@ -207,17 +200,17 @@ class MiniMaxVoiceDesignNode:
             print(f"[MiniMax-VoiceDesign] 开始处理音频数据")
             print(f"[MiniMax-VoiceDesign] 音频数据长度: {len(trial_audio_hex)} 字符")
             
-            audio_result = self._process_hex_audio(trial_audio_hex, prompt, filename_prefix)
+            audio_result = self._process_hex_audio(trial_audio_hex)
             
             # 检查是否失败
             if audio_result is None:
                 error_msg = "错误：音频数据处理失败"
                 error_info = f"状态: 失败\n错误: 音频数据处理失败\n\n请检查控制台日志获取详细信息"
                 print(f"[MiniMax-VoiceDesign] {error_msg}")
-                return {"waveform": None, "sample_rate": 32000}, voice_id_result, error_msg
+                return {"waveform": None, "sample_rate": 32000}, voice_id_result, error_info
 
-            audio_tensor, audio_sample_rate, saved_path = audio_result
-            process_info = f"状态: 成功\nVoiceID: {voice_id_result}\n采样率: {audio_sample_rate} Hz\n音色描述: {prompt[:100]}...\n试听文本: {preview_text[:100]}...\n保存路径: {saved_path}"
+            audio_tensor, audio_sample_rate = audio_result
+            process_info = f"状态: 成功\nVoiceID: {voice_id_result}\n采样率: {audio_sample_rate} Hz\n音色描述: {prompt[:100]}...\n试听文本: {preview_text[:100]}..."
 
             print(f"[MiniMax-VoiceDesign] 音色设计成功，音频张量形状: {audio_tensor.shape}")
             
@@ -241,17 +234,15 @@ class MiniMaxVoiceDesignNode:
             traceback.print_exc()
             return {"waveform": None, "sample_rate": 32000}, "", error_msg
 
-    def _process_hex_audio(self, hex_audio: str, prompt: str, filename_prefix: str) -> Optional[Tuple]:
+    def _process_hex_audio(self, hex_audio: str) -> Optional[Tuple]:
         """
         处理 hex 编码的音频数据
 
         Args:
             hex_audio: hex 编码的音频字符串
-            prompt: 音色描述（用于生成文件名）
-            filename_prefix: 文件名前缀
 
         Returns:
-            (audio_tensor, sample_rate, saved_path) 元组，失败返回 None
+            (audio_tensor, sample_rate) 元组，失败返回 None
         """
         try:
             if not TORCH_AVAILABLE:
@@ -312,64 +303,11 @@ class MiniMaxVoiceDesignNode:
             audio_tensor = torch.from_numpy(audio_data).unsqueeze(0)
             
             print(f"[MiniMax-VoiceDesign] 音频张量创建成功，形状: {audio_tensor.shape}")
-
-            # 保存音频文件
-            saved_path = self._save_audio_to_file(audio_tensor, sample_rate, prompt, filename_prefix)
             
-            return audio_tensor, sample_rate, saved_path
+            return audio_tensor, sample_rate
 
         except Exception as e:
             print(f"[MiniMax-VoiceDesign] 处理音频时出错: {e}")
             import traceback
             traceback.print_exc()
             return None
-
-    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, prompt: str, filename_prefix: str = "minimax_voice_design") -> str:
-        """
-        保存音频张量到本地文件
-
-        Args:
-            audio_tensor: 音频张量
-            sample_rate: 采样率
-            prompt: 音色描述（用于生成文件名）
-            filename_prefix: 文件名前缀
-
-        Returns:
-            保存的文件绝对路径
-        """
-        try:
-            if not SOUNDFILE_AVAILABLE:
-                print("[MiniMax-VoiceDesign] 警告: soundfile 未安装，无法保存音频文件")
-                return ""
-
-            # 获取输出目录
-            output_dir = os.path.join(os.path.dirname(__file__), "..", "output")
-            os.makedirs(output_dir, exist_ok=True)
-
-            # 生成文件名：filename_prefix + 音色描述前20字 + 日期
-            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            
-            # 清理音色描述：移除特殊字符，只保留中英文、数字
-            import re
-            clean_prompt = re.sub(r'[^\w\u4e00-\u9fff]', '', prompt)
-            clean_prompt = clean_prompt[:20] if len(clean_prompt) > 20 else clean_prompt
-            
-            # 如果清理后的文本为空，使用默认名称
-            if not clean_prompt:
-                clean_prompt = "voice_design"
-            
-            filename = f"{filename_prefix}_{clean_prompt}_{timestamp}.wav"
-            filepath = os.path.join(output_dir, filename)
-
-            # 转换音频张量格式: (batch_size, samples, channels) -> (samples, channels)
-            audio_data = audio_tensor.squeeze(0).T.numpy()
-
-            # 保存音频文件
-            sf.write(filepath, audio_data, sample_rate)
-            print(f"[MiniMax-VoiceDesign] 音频已保存到: {filepath}")
-
-            return filepath
-
-        except Exception as e:
-            print(f"[MiniMax-VoiceDesign] 保存音频文件时出错: {e}")
-            return ""
