@@ -448,27 +448,57 @@ class MiniMaxTTSNode:
             # 处理音频数据（流式和非流式输出格式不同）
             print(f"[MiniMax-TTS] 参数 - 采样率: {sample_rate}, 格式: {audio_format}, 文本: {text[:20]}, 文件名前缀: {filename_prefix}, 流式输出: {enable_stream}")
             
-            # 获取音频数据（流式和非流式都返回 hex 编码的音频）
+            # 获取音频数据或URL（流式和非流式输出格式不同）
+            # MiniMax API的响应格式：
+            # - 非流式输出：data.audio 包含URL（以http开头）
+            # - 流式输出：data.audio 包含hex编码的音频数据
             audio_hex = ""
+            audio_url = ""
             extra_info = {}
+            
+            # 打印响应结构用于调试
+            print(f"[MiniMax-TTS] 响应结构 - keys: {list(result.keys())}")
+            if "data" in result:
+                data = result.get("data", {})
+                print(f"[MiniMax-TTS] data字段 - keys: {list(data.keys())}")
+                print(f"[MiniMax-TTS] data字段内容: {json.dumps(data, ensure_ascii=False)}")
             
             if "data" in result:
                 data = result.get("data", {})
-                audio_hex = data.get("audio", "")
+                audio_data = data.get("audio", "")
+                
+                # 判断audio字段的内容是URL还是hex编码
+                # URL通常以http://或https://开头
+                if audio_data.startswith("http://") or audio_data.startswith("https://"):
+                    audio_url = audio_data
+                    print(f"[MiniMax-TTS] 检测到URL格式: {audio_url}")
+                else:
+                    audio_hex = audio_data
+                    print(f"[MiniMax-TTS] 检测到hex编码格式，长度: {len(audio_hex)}")
+            
+            print(f"[MiniMax-TTS] 提取结果 - audio_url: {audio_url}, audio_hex长度: {len(audio_hex) if audio_hex else 0}")
 
             # 获取额外信息
             if "extra_info" in result:
                 extra_info = result.get("extra_info", {})
 
-            # 如果没有找到音频数据
-            if not audio_hex:
-                error_msg = f"错误：响应中未找到音频数据\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
+            # 根据输出格式处理音频
+            audio_result = None
+            
+            if audio_url:
+                # 检测到URL，使用下载方式（非流式输出）
+                print(f"[MiniMax-TTS] 使用URL下载音频: {audio_url}")
+                audio_result = self._download_and_convert_audio(audio_url, sample_rate, audio_format, text, filename_prefix, save_file=not enable_stream)
+            elif audio_hex:
+                # 检测到hex编码，使用hex处理方式（流式输出）
+                print(f"[MiniMax-TTS] 使用hex编码的音频数据")
+                audio_result = self._process_hex_audio(audio_hex, sample_rate, audio_format, text, filename_prefix, save_file=not enable_stream)
+            else:
+                # 既没有URL也没有hex
+                error_msg = f"错误：响应中未找到音频数据（URL或hex）\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
                 error_info = f"状态: 失败\n错误: 未找到音频数据"
                 print(f"[MiniMax-TTS] {error_msg}")
                 return {"waveform": None, "sample_rate": sample_rate}, error_info
-
-            # 处理 hex 编码的音频数据
-            audio_result = self._process_hex_audio(audio_hex, sample_rate, audio_format, text, filename_prefix, save_file=not enable_stream)
             
             # 检查是否失败
             if audio_result is None:
@@ -549,6 +579,13 @@ class MiniMaxTTSNode:
             audio_bytes = response.content
             print(f"[MiniMax-TTS] 音频下载完成，大小: {len(audio_bytes)} 字节")
 
+            # 保存音频文件到本地（如果需要）
+            if save_file:
+                saved_path = self._save_audio_bytes_to_file(audio_bytes, text, audio_format, filename_prefix)
+            else:
+                saved_path = ""
+                print(f"[MiniMax-TTS] 流式输出模式，跳过文件保存")
+
             # 使用 BytesIO 读取音频数据
             audio_buffer = io.BytesIO(audio_bytes)
             
@@ -617,13 +654,6 @@ class MiniMaxTTSNode:
             print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape}")
 
             print(f"[MiniMax-TTS] 音频张量转换完成: 形状={audio_tensor.shape}, 数据类型={audio_tensor.dtype}, 范围=[{audio_tensor.min():.3f}, {audio_tensor.max():.3f}]")
-
-            # 保存音频文件到本地（如果需要）
-            if save_file:
-                saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, text, audio_format, filename_prefix)
-            else:
-                saved_path = ""
-                print(f"[MiniMax-TTS] 流式输出模式，跳过文件保存")
             
             return audio_tensor, target_sample_rate, saved_path
 
@@ -633,6 +663,100 @@ class MiniMaxTTSNode:
             return None
         except Exception as e:
             print(f"[MiniMax-TTS] 下载或转换音频失败: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _save_audio_bytes_to_file(self, audio_bytes: bytes, text: str, audio_format: str, filename_prefix: str = "minimax_tts") -> str:
+        """
+        直接保存音频字节数据到本地文件（用于URL下载的音频）
+
+        Args:
+            audio_bytes: 音频字节数据
+            text: 用户输入的文本（用于生成文件名）
+            audio_format: 音频格式
+            filename_prefix: 文件名前缀（默认为 "minimax_tts"）
+
+        Returns:
+            保存的文件绝对路径
+        """
+        try:
+            print(f"[MiniMax-TTS] 开始保存音频文件（字节数据）")
+            print(f"[MiniMax-TTS] 音频数据大小: {len(audio_bytes)} 字节")
+            
+            # 获取 ComfyUI 的 output 目录
+            output_dir = os.environ.get('COMFYUI_OUTPUT_DIR', None)
+            print(f"[MiniMax-TTS] 环境变量 COMFYUI_OUTPUT_DIR: {output_dir}")
+            
+            # 如果环境变量不存在，尝试从当前目录推断
+            if output_dir is None:
+                # 检查是否在 custom_nodes 目录下
+                current_dir = os.path.dirname(os.path.abspath(__file__))
+                print(f"[MiniMax-TTS] 当前目录: {current_dir}")
+                if 'custom_nodes' in current_dir:
+                    # 从 custom_nodes 目录向上两级到 ComfyUI 根目录
+                    comfyui_root = os.path.dirname(os.path.dirname(current_dir))
+                    output_dir = os.path.join(comfyui_root, 'output')
+                    print(f"[MiniMax-TTS] 检测到 custom_nodes 目录，ComfyUI 根目录: {comfyui_root}")
+                else:
+                    # 默认使用当前目录下的 output
+                    output_dir = os.path.join(current_dir, 'output')
+                    print(f"[MiniMax-TTS] 使用默认 output 目录: {output_dir}")
+            
+            # 确保 output 目录存在
+            os.makedirs(output_dir, exist_ok=True)
+            print(f"[MiniMax-TTS] Output 目录: {output_dir}")
+            
+            # 生成文件名：文件名前缀 + 文本前20字 + 日期
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            
+            # 清理文本：移除特殊字符，只保留中英文、数字
+            import re
+            clean_text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
+            clean_text = clean_text[:20] if len(clean_text) > 20 else clean_text
+            
+            # 如果清理后的文本为空，使用默认名称
+            if not clean_text:
+                clean_text = "audio"
+            
+            # 检查文件名前缀是否包含路径分隔符，如果包含则创建子文件夹
+            if '\\' in filename_prefix or '/' in filename_prefix:
+                # 统一使用正斜杠作为分隔符
+                normalized_prefix = filename_prefix.replace('\\', '/')
+                parts = normalized_prefix.split('/')
+                
+                # 过滤空字符串
+                parts = [p for p in parts if p.strip()]
+                
+                if parts:
+                    # 最后一个部分是文件名前缀，前面的是文件夹路径
+                    actual_prefix = parts[-1]
+                    folder_path = os.path.join(output_dir, *parts[:-1])
+                    os.makedirs(folder_path, exist_ok=True)
+                    print(f"[MiniMax-TTS] 创建子文件夹: {folder_path}")
+                else:
+                    actual_prefix = filename_prefix
+                    folder_path = output_dir
+            else:
+                actual_prefix = filename_prefix
+                folder_path = output_dir
+            
+            filename = f"{actual_prefix}_{clean_text}_{timestamp}.{audio_format}"
+            file_path = os.path.join(folder_path, filename)
+            print(f"[MiniMax-TTS] 目标文件路径: {file_path}")
+            
+            # 直接写入字节数据
+            with open(file_path, 'wb') as f:
+                f.write(audio_bytes)
+            
+            print(f"[MiniMax-TTS] 音频文件已成功保存: {file_path}")
+            
+            # 返回绝对路径
+            return os.path.abspath(file_path)
+            
+        except Exception as e:
+            print(f"[MiniMax-TTS] 保存音频文件失败: {e}")
+            print(f"[MiniMax-TTS] 错误类型: {type(e).__name__}")
             import traceback
             traceback.print_exc()
             return None
