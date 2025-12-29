@@ -7,6 +7,7 @@ import json
 import requests
 import os
 import io
+import binascii
 import numpy as np
 from datetime import datetime
 from typing import Dict, Any, Tuple, Optional
@@ -140,6 +141,10 @@ class MiniMaxTTSNode:
                     "multiline": False,
                     "tooltip": "输出音频文件的前缀，文件将保存到 output 目录"
                 }),
+                "流式输出": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "是否启用流式输出，启用后将停止自动保存音频文件"
+                }),
             },
         }
 
@@ -174,6 +179,7 @@ class MiniMaxTTSNode:
         voice_modify_timbre = kwargs.get("音色调整-音色", 0)
         sound_effects = kwargs.get("音效", "")
         filename_prefix = kwargs.get("文件名前缀", "minimax_tts")
+        enable_stream = kwargs.get("流式输出", False)
 
         # 转换字符串参数为整数
         sample_rate = int(sample_rate_str)
@@ -183,6 +189,8 @@ class MiniMaxTTSNode:
         # 提取参数并修改对应的节点参数
         text = text.strip()
         
+        print(f"[MiniMax-TTS] 原始文本: {text}")
+        
         # 检查文本是否以 * 开头和结尾
         if text.startswith('*') and '*' in text[1:]:
             # 找到第二个 * 的位置
@@ -190,75 +198,132 @@ class MiniMaxTTSNode:
             
             # 提取参数部分（去掉前后的 *）
             param_part = text[1:end_param_index]
+            print(f"[MiniMax-TTS] 检测到参数注释部分: {param_part}")
             
             # 提取实际文本（去掉参数部分）
             text = text[end_param_index + 1:].strip()
             
-            # 分割多个参数
-            param_pairs = [p.strip() for p in param_part.split('；') if p.strip()]
+            # 分割多个参数 - 支持中文和英文分隔符
+            # 先尝试中文分隔符
+            if '；' in param_part and '：' in param_part:
+                param_pairs = [p.strip() for p in param_part.split('；') if p.strip()]
+                print(f"[MiniMax-TTS] 使用中文分隔符解析，参数对: {param_pairs}")
+            # 再尝试英文分隔符
+            elif ';' in param_part and ':' in param_part:
+                param_pairs = [p.strip() for p in param_part.split(';') if p.strip()]
+                print(f"[MiniMax-TTS] 使用英文分隔符解析，参数对: {param_pairs}")
+            else:
+                # 如果分隔符不匹配，尝试其他方式
+                param_pairs = []
+                print(f"[MiniMax-TTS] 标准分隔符不匹配，尝试混合方式")
+                if '；' in param_part:
+                    parts = param_part.split('；')
+                    for part in parts:
+                        if '：' in part:
+                            param_pairs.append(part.strip())
+                        elif ':' in part:
+                            param_pairs.append(part.strip())
+                elif ';' in param_part:
+                    parts = param_part.split(';')
+                    for part in parts:
+                        if ':' in part:
+                            param_pairs.append(part.strip())
+                print(f"[MiniMax-TTS] 混合方式解析，参数对: {param_pairs}")
+            
+            print(f"[MiniMax-TTS] 开始解析 {len(param_pairs)} 个参数对")
             
             for pair in param_pairs:
+                # 支持中文和英文冒号
                 if '：' in pair:
                     param_name, param_value = pair.split('：', 1)
-                    param_name = param_name.strip()
-                    param_value = param_value.strip()
+                elif ':' in pair:
+                    param_name, param_value = pair.split(':', 1)
+                else:
+                    print(f"[MiniMax-TTS] 跳过无效参数对: {pair}")
+                    continue
                     
-                    # 根据参数名修改对应的节点参数
-                    if param_name == "情感":
-                        emotion = param_value
-                    elif param_name == "语速":
-                        try:
-                            speed = float(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "音量":
-                        try:
-                            vol = float(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "音调":
-                        try:
-                            pitch = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "声音ID":
-                        voice_id = param_value
-                    elif param_name == "音色调整-音高":
-                        try:
-                            voice_modify_pitch = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "音色调整-强度":
-                        try:
-                            voice_modify_intensity = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "音色调整-音色":
-                        try:
-                            voice_modify_timbre = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "音效":
-                        sound_effects = param_value
-                    elif param_name == "采样率":
-                        try:
-                            sample_rate = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "比特率":
-                        try:
-                            bitrate = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "格式":
-                        audio_format = param_value
-                    elif param_name == "声道数":
-                        try:
-                            channel = int(param_value)
-                        except ValueError:
-                            pass
-                    elif param_name == "文件名前缀":
-                        filename_prefix = param_value
+                param_name = param_name.strip()
+                param_value = param_value.strip()
+                
+                print(f"[MiniMax-TTS] 解析参数: {param_name} = {param_value}")
+                
+                # 根据参数名修改对应的节点参数
+                if param_name == "情感":
+                    emotion = param_value
+                    print(f"[MiniMax-TTS] 更新情感: {emotion}")
+                elif param_name == "语速":
+                    try:
+                        speed = float(param_value)
+                        print(f"[MiniMax-TTS] 更新语速: {speed}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 语速值无效: {param_value}")
+                elif param_name == "音量":
+                    try:
+                        vol = float(param_value)
+                        print(f"[MiniMax-TTS] 更新音量: {vol}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 音量值无效: {param_value}")
+                elif param_name == "音调":
+                    try:
+                        pitch = int(param_value)
+                        print(f"[MiniMax-TTS] 更新音调: {pitch}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 音调值无效: {param_value}")
+                elif param_name == "声音ID":
+                    voice_id = param_value
+                    print(f"[MiniMax-TTS] 更新声音ID: {voice_id}")
+                elif param_name == "音色调整-音高":
+                    try:
+                        voice_modify_pitch = int(param_value)
+                        print(f"[MiniMax-TTS] 更新音色调整-音高: {voice_modify_pitch}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 音色调整-音高值无效: {param_value}")
+                elif param_name == "音色调整-强度":
+                    try:
+                        voice_modify_intensity = int(param_value)
+                        print(f"[MiniMax-TTS] 更新音色调整-强度: {voice_modify_intensity}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 音色调整-强度值无效: {param_value}")
+                elif param_name == "音色调整-音色":
+                    try:
+                        voice_modify_timbre = int(param_value)
+                        print(f"[MiniMax-TTS] 更新音色调整-音色: {voice_modify_timbre}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 音色调整-音色值无效: {param_value}")
+                elif param_name == "音效":
+                    sound_effects = param_value
+                    print(f"[MiniMax-TTS] 更新音效: {sound_effects}")
+                elif param_name == "采样率":
+                    try:
+                        sample_rate = int(param_value)
+                        print(f"[MiniMax-TTS] 更新采样率: {sample_rate}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 采样率值无效: {param_value}")
+                elif param_name == "比特率":
+                    try:
+                        bitrate = int(param_value)
+                        print(f"[MiniMax-TTS] 更新比特率: {bitrate}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 比特率值无效: {param_value}")
+                elif param_name == "格式":
+                    audio_format = param_value
+                    print(f"[MiniMax-TTS] 更新格式: {audio_format}")
+                elif param_name == "声道数":
+                    try:
+                        channel = int(param_value)
+                        print(f"[MiniMax-TTS] 更新声道数: {channel}")
+                    except ValueError:
+                        print(f"[MiniMax-TTS] 声道数值无效: {param_value}")
+                elif param_name == "文件名前缀":
+                    filename_prefix = param_value
+                    print(f"[MiniMax-TTS] 更新文件名前缀: {filename_prefix}")
+                else:
+                    print(f"[MiniMax-TTS] 未知参数名: {param_name}")
+            
+            print(f"[MiniMax-TTS] 参数解析完成，提取后的文本: {text}")
+        else:
+            print(f"[MiniMax-TTS] 文本不包含参数注释（不以 * 开头）")
+
         
         # 验证API密钥
         if not api_key or api_key.strip() == "":
@@ -307,10 +372,10 @@ class MiniMaxTTSNode:
         request_data = {
             "model": model,
             "text": text,
-            "stream": False,
+            "stream": enable_stream,
             "voice_setting": voice_setting,
             "audio_setting": {
-                "audio_sample_rate": sample_rate,
+                "sample_rate": sample_rate,
                 "bitrate": bitrate,
                 "format": audio_format,
                 "channel": channel
@@ -332,7 +397,7 @@ class MiniMaxTTSNode:
         # 调用API
         try:
             print(f"[MiniMax-TTS] 开始语音合成")
-            print(f"[MiniMax-TTS] 模型: {model}, 文本长度: {len(text)} 字符")
+            print(f"[MiniMax-TTS] 模型: {model}, 文本长度: {len(text)} 字符, 流式输出: {enable_stream}")
             
             response = requests.post(
                 api_url,
@@ -358,63 +423,69 @@ class MiniMaxTTSNode:
             
             response.raise_for_status()
 
-            # 尝试解析 JSON
-            try:
-                result = response.json()
-            except Exception as e:
-                error_msg = f"错误：JSON解析失败：{str(e)}\n\n原始响应内容：\n{response_text[:1000]}"
-                error_info = f"状态: 失败\n错误: JSON解析失败"
-                print(f"[MiniMax-TTS] JSON解析错误: {e}")
-                print(f"[MiniMax-TTS] 原始响应: {response_text}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            # 检查是否为 SSE 格式（流式输出）
+            if response_text.strip().startswith("data:"):
+                print(f"[MiniMax-TTS] 检测到 SSE 格式响应（流式输出）")
+                result = self._parse_sse_response(response_text)
+                if result is None:
+                    error_msg = f"错误：SSE响应解析失败\n\n原始响应内容：\n{response_text[:1000]}"
+                    error_info = f"状态: 失败\n错误: SSE响应解析失败"
+                    return {"waveform": None, "sample_rate": sample_rate}, error_msg
+            else:
+                # 非流式输出：解析标准 JSON
+                try:
+                    result = response.json()
+                except Exception as e:
+                    error_msg = f"错误：JSON解析失败：{str(e)}\n\n原始响应内容：\n{response_text[:1000]}"
+                    error_info = f"状态: 失败\n错误: JSON解析失败"
+                    print(f"[MiniMax-TTS] JSON解析错误: {e}")
+                    print(f"[MiniMax-TTS] 原始响应: {response_text}")
+                    return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
             # 打印完整响应用于调试
             print(f"[MiniMax-TTS] 完整响应: {json.dumps(result, ensure_ascii=False)}")
 
-            # 检查响应状态 - MiniMax API 使用 base_resp 格式
-            base_resp = result.get("base_resp", {})
-            if base_resp.get("status_code") != 0:
-                error_detail = base_resp.get("status_msg", "未知错误")
-                error_msg = f"API返回错误: {error_detail}"
-                error_info = f"状态: 失败\n错误: {error_detail}"
-                print(f"[MiniMax-TTS] {error_msg}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_info
-
-            # 获取音频 URL
-            # MiniMax API 返回格式: { "base_resp": {...}, "data": { "audio": "URL" } }
-            audio_url = ""
+            # 处理音频数据（流式和非流式输出格式不同）
+            print(f"[MiniMax-TTS] 参数 - 采样率: {sample_rate}, 格式: {audio_format}, 文本: {text[:20]}, 文件名前缀: {filename_prefix}, 流式输出: {enable_stream}")
+            
+            # 获取音频数据（流式和非流式都返回 hex 编码的音频）
+            audio_hex = ""
             extra_info = {}
-
+            
             if "data" in result:
                 data = result.get("data", {})
-                # 获取音频 URL
-                audio_url = data.get("audio", "")
-
-            # 如果没有找到音频 URL
-            if not audio_url:
-                error_msg = f"错误：响应中未找到音频URL\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
-                error_info = f"状态: 失败\n错误: 未找到音频URL"
-                print(f"[MiniMax-TTS] {error_msg}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_info
+                audio_hex = data.get("audio", "")
 
             # 获取额外信息
             if "extra_info" in result:
                 extra_info = result.get("extra_info", {})
 
-            # 下载音频文件
-            print(f"[MiniMax-TTS] 开始下载音频: {audio_url}")
-            print(f"[MiniMax-TTS] 参数 - 采样率: {sample_rate}, 格式: {audio_format}, 文本: {text[:20]}, 文件名前缀: {filename_prefix}")
-            audio_result = self._download_and_convert_audio(audio_url, sample_rate, audio_format, text, filename_prefix)
+            # 如果没有找到音频数据
+            if not audio_hex:
+                error_msg = f"错误：响应中未找到音频数据\n\n响应内容：\n{json.dumps(result, ensure_ascii=False)[:500]}"
+                error_info = f"状态: 失败\n错误: 未找到音频数据"
+                print(f"[MiniMax-TTS] {error_msg}")
+                return {"waveform": None, "sample_rate": sample_rate}, error_info
+
+            # 处理 hex 编码的音频数据
+            audio_result = self._process_hex_audio(audio_hex, sample_rate, audio_format, text, filename_prefix, save_file=not enable_stream)
             
-            # 检查是否失败（None 或空字符串）
-            if audio_result is None or audio_result == "":
-                error_msg = "错误：音频下载或转换失败"
-                error_info = f"状态: 失败\n错误: 音频下载或转换失败\n\n请检查控制台日志获取详细信息"
+            # 检查是否失败
+            if audio_result is None:
+                error_msg = "错误：音频处理失败"
+                error_info = f"状态: 失败\n错误: 音频处理失败\n\n请检查控制台日志获取详细信息"
                 print(f"[MiniMax-TTS] {error_msg}")
                 return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
             audio_tensor, audio_sample_rate, saved_path = audio_result
-            process_info = f"状态: 成功\n模型: {model}\n音频URL: {audio_url}\nURL有效期: 24小时\n音频长度: {extra_info.get('audio_length', 0)} ms\n采样率: {audio_sample_rate} Hz\n字数: {extra_info.get('word_count', 0)}\n保存路径: {saved_path}"
+            
+            print(f"[MiniMax-TTS] 音频处理结果 - 张量类型: {type(audio_tensor)}, 形状: {audio_tensor.shape if audio_tensor is not None else 'None'}")
+            
+            # 根据是否保存文件生成不同的处理信息
+            if enable_stream:
+                process_info = f"状态: 成功\n模型: {model}\n采样率: {audio_sample_rate} Hz\n流式输出: 已启用（未保存文件）"
+            else:
+                process_info = f"状态: 成功\n模型: {model}\n音频长度: {extra_info.get('audio_length', 0)} ms\n采样率: {audio_sample_rate} Hz\n字数: {extra_info.get('word_count', 0)}\n保存路径: {saved_path}"
 
             print(f"[MiniMax-TTS] 语音合成成功，音频张量形状: {audio_tensor.shape}")
             
@@ -423,6 +494,7 @@ class MiniMaxTTSNode:
                 "sample_rate": audio_sample_rate
             }
             
+            print(f"[MiniMax-TTS] 返回 audio_dict - waveform 类型: {type(audio_dict['waveform'])}")
             return audio_dict, process_info
 
         except requests.exceptions.Timeout:
@@ -438,7 +510,7 @@ class MiniMaxTTSNode:
             traceback.print_exc()
             return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
-    def _download_and_convert_audio(self, audio_url: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_tts") -> Optional[Tuple]:
+    def _download_and_convert_audio(self, audio_url: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_tts", save_file: bool = True) -> Optional[Tuple]:
         """
         下载并转换音频为 ComfyUI 音频张量格式，并保存到本地
 
@@ -456,6 +528,7 @@ class MiniMaxTTSNode:
             audio_format: 音频格式
             text: 用户输入的文本（用于生成文件名）
             filename_prefix: 文件名前缀（默认为 "minimax_tts"）
+            save_file: 是否保存文件到本地（默认为 True）
 
         Returns:
             (audio_tensor, sample_rate, saved_path) 元组，失败返回 None
@@ -529,28 +602,28 @@ class MiniMaxTTSNode:
                 print(f"[MiniMax-TTS] 音频范围正常，无需归一化")
 
             # 处理维度
-            # 如果是单声道，确保形状为 (samples,)
-            if len(audio_data.shape) == 2 and audio_data.shape[1] == 1:
-                audio_data = audio_data.squeeze(axis=1)
-                print(f"[MiniMax-TTS] 移除单声道维度，新形状: {audio_data.shape}")
-
+            # soundfile.read 返回 (samples,) 或 (samples, channels)
+            if len(audio_data.shape) == 1:
+                # 单声道，添加通道维度
+                audio_data = audio_data.reshape(-1, 1)
+            
             # 转换为 PyTorch 张量
-            audio_tensor = torch.from_numpy(audio_data)
-
-            # 添加 batch 维度 (1, samples) 或 (1, samples, channels)
-            if len(audio_tensor.shape) == 1:
-                # 单声道: (samples,) -> (1, samples)
-                audio_tensor = audio_tensor.unsqueeze(0)
-                print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape} (单声道)")
-            else:
-                # 多声道: (samples, channels) -> (1, samples, channels)
-                audio_tensor = audio_tensor.unsqueeze(0)
-                print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape} (多声道)")
+            # 先转置为 (channels, samples)
+            audio_data = audio_data.T
+            
+            # 添加 batch 维度
+            audio_tensor = torch.from_numpy(audio_data).unsqueeze(0)
+            
+            print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape}")
 
             print(f"[MiniMax-TTS] 音频张量转换完成: 形状={audio_tensor.shape}, 数据类型={audio_tensor.dtype}, 范围=[{audio_tensor.min():.3f}, {audio_tensor.max():.3f}]")
 
-            # 保存音频文件到本地
-            saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, text, audio_format, filename_prefix)
+            # 保存音频文件到本地（如果需要）
+            if save_file:
+                saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, text, audio_format, filename_prefix)
+            else:
+                saved_path = ""
+                print(f"[MiniMax-TTS] 流式输出模式，跳过文件保存")
             
             return audio_tensor, target_sample_rate, saved_path
 
@@ -671,6 +744,210 @@ class MiniMaxTTSNode:
         except Exception as e:
             print(f"[MiniMax-TTS] 保存音频文件失败: {e}")
             print(f"[MiniMax-TTS] 错误类型: {type(e).__name__}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _process_hex_audio(self, audio_hex: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_tts", save_file: bool = True) -> Optional[Tuple]:
+        """
+        处理 hex 编码的音频数据
+
+        Args:
+            audio_hex: hex 编码的音频数据
+            target_sample_rate: 目标采样率
+            audio_format: 音频格式
+            text: 用户输入的文本（用于生成文件名）
+            filename_prefix: 文件名前缀
+            save_file: 是否保存文件到本地
+
+        Returns:
+            (audio_tensor, sample_rate, saved_path) 元组，失败返回 None
+        """
+        print(f"[MiniMax-TTS] _process_hex_audio 开始，hex 长度: {len(audio_hex) if audio_hex else 0}")
+        
+        try:
+            if not TORCH_AVAILABLE:
+                print("[MiniMax-TTS] 错误: PyTorch 未安装，无法创建音频张量")
+                return None
+            
+            if not SOUNDFILE_AVAILABLE:
+                print("[MiniMax-TTS] 错误: soundfile 未安装，无法处理音频文件")
+                return None
+
+            if not audio_hex:
+                print("[MiniMax-TTS] 错误: audio_hex 为空")
+                return None
+
+            # 将 hex 字符串转换为字节
+            try:
+                audio_bytes = binascii.unhexlify(audio_hex)
+                print(f"[MiniMax-TTS] Hex 解码成功，音频数据大小: {len(audio_bytes)} 字节")
+            except binascii.Error as e:
+                print(f"[MiniMax-TTS] Hex 解码失败: {e}")
+                return None
+
+            # 使用 BytesIO 读取音频数据
+            audio_buffer = io.BytesIO(audio_bytes)
+            
+            # 使用 soundfile 读取音频
+            try:
+                audio_data, sample_rate = sf.read(audio_buffer)
+                print(f"[MiniMax-TTS] 音频读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}")
+            except Exception as e:
+                print(f"[MiniMax-TTS] soundfile 读取失败: {e}")
+                import traceback
+                traceback.print_exc()
+                # 尝试使用 WAV 格式读取
+                try:
+                    audio_buffer.seek(0)
+                    audio_data, sample_rate = sf.read(audio_buffer, format='WAV')
+                    print(f"[MiniMax-TTS] WAV 格式读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}")
+                except Exception as e2:
+                    print(f"[MiniMax-TTS] WAV 格式读取也失败: {e2}")
+                    import traceback
+                    traceback.print_exc()
+                    return None
+
+            # 转换为 float32
+            if audio_data.dtype != np.float32:
+                audio_data = audio_data.astype(np.float32)
+
+            # 确保音频数据在 [-1.0, 1.0] 范围内
+            max_val = np.max(np.abs(audio_data))
+            if max_val > 1.0:
+                audio_data = audio_data / max_val
+                print(f"[MiniMax-TTS] 音频数据已归一化，原最大值: {max_val}")
+
+            # 处理维度
+            # soundfile.read 返回 (samples,) 或 (samples, channels)
+            if len(audio_data.shape) == 1:
+                # 单声道，添加通道维度
+                audio_data = audio_data.reshape(-1, 1)
+            
+            # 转换为 PyTorch 张量
+            # 先转置为 (channels, samples)
+            audio_data = audio_data.T
+            
+            # 添加 batch 维度
+            audio_tensor = torch.from_numpy(audio_data).unsqueeze(0)
+            
+            print(f"[MiniMax-TTS] 添加 batch 维度，最终形状: {audio_tensor.shape}")
+
+            # 保存音频文件到本地（如果需要）
+            if save_file:
+                saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, text, audio_format, filename_prefix)
+                if saved_path is None:
+                    print("[MiniMax-TTS] 保存文件失败")
+                    return None
+            else:
+                saved_path = ""
+                print(f"[MiniMax-TTS] 流式输出模式，跳过文件保存")
+            
+            print(f"[MiniMax-TTS] _process_hex_audio 成功返回")
+            return audio_tensor, target_sample_rate, saved_path
+
+        except Exception as e:
+            print(f"[MiniMax-TTS] 处理音频失败: {e}")
+            print(f"[MiniMax-TTS] 错误类型: {type(e).__name__}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _parse_sse_response(self, response_text: str) -> Optional[Dict]:
+        """
+        解析 SSE (Server-Sent Events) 格式的响应
+
+        SSE 格式示例:
+        data: {"data":{"audio":"..."}}
+        data: {"data":{"audio":"..."}}
+        data: [DONE]
+
+        Args:
+            response_text: SSE 格式的响应文本
+
+        Returns:
+            解析后的结果字典，失败返回 None
+        """
+        try:
+            print(f"[MiniMax-TTS] 开始解析 SSE 响应")
+            
+            # 分割每一行
+            lines = response_text.strip().split('\n')
+            
+            # 收集所有 data 行
+            data_lines = []
+            for line in lines:
+                line = line.strip()
+                if line.startswith('data: '):
+                    data_content = line[6:]  # 去掉 "data: " 前缀
+                    # 检查是否为结束标记
+                    if data_content.strip() == '[DONE]':
+                        print(f"[MiniMax-TTS] 检测到 SSE 结束标记 [DONE]")
+                        continue
+                    data_lines.append(data_content)
+            
+            if not data_lines:
+                print(f"[MiniMax-TTS] 错误：未找到有效的 data 行")
+                return None
+            
+            print(f"[MiniMax-TTS] 找到 {len(data_lines)} 个 data 块")
+            
+            # 解析每个 JSON 数据块
+            all_audio_chunks = []
+            extra_info = {}
+            final_audio_hex = ""
+            
+            for i, data_content in enumerate(data_lines):
+                try:
+                    data_obj = json.loads(data_content)
+                    print(f"[MiniMax-TTS] 成功解析第 {i+1} 个 data 块")
+                    
+                    # 提取音频数据
+                    data = data_obj.get("data", {})
+                    audio_hex = data.get("audio", "")
+                    status = data.get("status", 0)
+                    
+                    print(f"[MiniMax-TTS] 第 {i+1} 个音频块，status: {status}, hex 长度: {len(audio_hex)}")
+                    
+                    # status = 2 表示最后一个块，包含完整音频
+                    if status == 2:
+                        final_audio_hex = audio_hex
+                        print(f"[MiniMax-TTS] 检测到最终音频块（status=2）")
+                    
+                    # 获取额外信息（最后一个块）
+                    if "extra_info" in data_obj:
+                        extra_info = data_obj.get("extra_info", {})
+                        
+                except json.JSONDecodeError as e:
+                    print(f"[MiniMax-TTS] 解析第 {i+1} 个 data 块失败: {e}")
+                    print(f"[MiniMax-TTS] 数据内容: {data_content[:200]}")
+                    return None
+            
+            # 使用最终音频块（status=2）
+            if not final_audio_hex:
+                print(f"[MiniMax-TTS] 错误：没有找到最终音频块（status=2）")
+                return None
+            
+            print(f"[MiniMax-TTS] 使用最终音频块，hex 长度: {len(final_audio_hex)}")
+            
+            # 构建结果格式 - 与音色设计节点类似的格式
+            result = {
+                "data": {
+                    "audio": final_audio_hex,
+                    "status": 2
+                },
+                "extra_info": extra_info,
+                "base_resp": {
+                    "status_code": 0,
+                    "status_msg": "success"
+                }
+            }
+            
+            print(f"[MiniMax-TTS] SSE 响应解析成功")
+            return result
+            
+        except Exception as e:
+            print(f"[MiniMax-TTS] SSE 响应解析异常: {e}")
             import traceback
             traceback.print_exc()
             return None
