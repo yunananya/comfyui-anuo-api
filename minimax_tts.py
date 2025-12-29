@@ -311,8 +311,8 @@ class MiniMaxTTSNode:
 
             # 下载音频文件
             print(f"[MiniMax-TTS] 开始下载音频: {audio_url}")
-            print(f"[MiniMax-TTS] 参数 - 采样率: {sample_rate}, 格式: {audio_format}, 文本: {text[:20]}")
-            audio_result = self._download_and_convert_audio(audio_url, sample_rate, audio_format, text)
+            print(f"[MiniMax-TTS] 参数 - 采样率: {sample_rate}, 格式: {audio_format}, 文本: {text[:20]}, 文件名前缀: {filename_prefix}")
+            audio_result = self._download_and_convert_audio(audio_url, sample_rate, audio_format, text, filename_prefix)
             
             # 检查是否失败（None 或空字符串）
             if audio_result is None or audio_result == "":
@@ -346,7 +346,7 @@ class MiniMaxTTSNode:
             traceback.print_exc()
             return {"waveform": None, "sample_rate": sample_rate}, error_msg
 
-    def _download_and_convert_audio(self, audio_url: str, target_sample_rate: int, audio_format: str, text: str = "") -> Optional[Tuple]:
+    def _download_and_convert_audio(self, audio_url: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_tts") -> Optional[Tuple]:
         """
         下载并转换音频为 ComfyUI 音频张量格式，并保存到本地
 
@@ -363,6 +363,7 @@ class MiniMaxTTSNode:
             target_sample_rate: 目标采样率
             audio_format: 音频格式
             text: 用户输入的文本（用于生成文件名）
+            filename_prefix: 文件名前缀（默认为 "minimax_tts"）
 
         Returns:
             (audio_tensor, sample_rate, saved_path) 元组，失败返回 None
@@ -457,7 +458,7 @@ class MiniMaxTTSNode:
             print(f"[MiniMax-TTS] 音频张量转换完成: 形状={audio_tensor.shape}, 数据类型={audio_tensor.dtype}, 范围=[{audio_tensor.min():.3f}, {audio_tensor.max():.3f}]")
 
             # 保存音频文件到本地
-            saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, text, audio_format)
+            saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, text, audio_format, filename_prefix)
             
             return audio_tensor, target_sample_rate, saved_path
 
@@ -471,7 +472,7 @@ class MiniMaxTTSNode:
             traceback.print_exc()
             return None
 
-    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, text: str, audio_format: str) -> str:
+    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, text: str, audio_format: str, filename_prefix: str = "minimax_tts") -> str:
         """
         保存音频张量到本地文件
 
@@ -480,6 +481,7 @@ class MiniMaxTTSNode:
             sample_rate: 采样率
             text: 用户输入的文本（用于生成文件名）
             audio_format: 音频格式
+            filename_prefix: 文件名前缀（默认为 "minimax_tts"）
 
         Returns:
             保存的文件绝对路径
@@ -511,7 +513,7 @@ class MiniMaxTTSNode:
             os.makedirs(output_dir, exist_ok=True)
             print(f"[MiniMax-TTS] Output 目录: {output_dir}")
             
-            # 生成文件名：minimax_tts + 文本前20字 + 日期
+            # 生成文件名：文件名前缀 + 文本前20字 + 日期
             timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             
             # 清理文本：移除特殊字符，只保留中英文、数字
@@ -523,8 +525,30 @@ class MiniMaxTTSNode:
             if not clean_text:
                 clean_text = "audio"
             
-            filename = f"minimax_tts_{clean_text}_{timestamp}.{audio_format}"
-            file_path = os.path.join(output_dir, filename)
+            # 检查文件名前缀是否包含路径分隔符，如果包含则创建子文件夹
+            if '\\' in filename_prefix or '/' in filename_prefix:
+                # 统一使用正斜杠作为分隔符
+                normalized_prefix = filename_prefix.replace('\\', '/')
+                parts = normalized_prefix.split('/')
+                
+                # 过滤空字符串
+                parts = [p for p in parts if p.strip()]
+                
+                if parts:
+                    # 最后一个部分是文件名前缀，前面的是文件夹路径
+                    actual_prefix = parts[-1]
+                    folder_path = os.path.join(output_dir, *parts[:-1])
+                    os.makedirs(folder_path, exist_ok=True)
+                    print(f"[MiniMax-TTS] 创建子文件夹: {folder_path}")
+                else:
+                    actual_prefix = filename_prefix
+                    folder_path = output_dir
+            else:
+                actual_prefix = filename_prefix
+                folder_path = output_dir
+            
+            filename = f"{actual_prefix}_{clean_text}_{timestamp}.{audio_format}"
+            file_path = os.path.join(folder_path, filename)
             print(f"[MiniMax-TTS] 目标文件路径: {file_path}")
             
             # 将张量转换回 numpy 数组
