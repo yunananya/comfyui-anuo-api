@@ -102,7 +102,6 @@ class MiniMaxMusicGenerationNode:
 
         返回: ({"waveform": audio_tensor, "sample_rate": sample_rate}, 处理信息, 文件名)
         """
-        sample_rate = 44100
         api_key = kwargs.get("API密钥", "")
         prompt = kwargs.get("音乐描述", "")
         lyrics = kwargs.get("歌词", "")
@@ -114,21 +113,28 @@ class MiniMaxMusicGenerationNode:
         audio_format = kwargs.get("音频格式", "mp3")
         filename_prefix = kwargs.get("文件名前缀", "minimax_music")
 
+        def create_empty_audio():
+            """创建空的音频张量"""
+            if TORCH_AVAILABLE:
+                return torch.zeros((1, 1, 1), dtype=torch.float32)
+            else:
+                return None
+
         if not api_key or api_key.strip() == "":
             error_msg = "错误：请输入有效的 API Key！\n\n获取方式：\n访问 https://platform.minimaxi.com/user-center/basic-information/interface-key 获取 API Key"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
         if not prompt or prompt.strip() == "":
             error_msg = "错误：请输入音乐描述！\n\n音乐描述用于指定风格、情绪和场景，长度限制：10-2000字符"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
         if len(prompt) < 10 or len(prompt) > 2000:
             error_msg = f"错误：音乐描述长度无效！\n\n当前长度：{len(prompt)} 字符\n有效范围：10-2000 字符"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
         if lyrics and len(lyrics) > 3000:
             error_msg = f"错误：歌词长度超出限制！\n\n当前长度：{len(lyrics)} 字符\n最大长度：3000 字符"
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
         if enable_stream:
             output_format = "hex"
@@ -175,7 +181,7 @@ class MiniMaxMusicGenerationNode:
                 error_msg = "错误：API返回空响应\n\n可能原因：\n1. API Key 无效\n2. API 地址错误\n3. 网络连接问题"
                 error_info = f"状态: 失败\n错误: 空响应"
                 print(f"[MiniMax-Music] API返回空响应")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+                return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
             response.raise_for_status()
 
@@ -184,11 +190,17 @@ class MiniMaxMusicGenerationNode:
             try:
                 result = response.json()
             except Exception as e:
-                error_msg = f"错误：JSON解析失败：{str(e)}\n\n原始响应内容：\n{response_text[:1000]}"
-                error_info = f"状态: 失败\n错误: JSON解析失败"
                 print(f"[MiniMax-Music] JSON解析错误: {e}")
-                print(f"[MiniMax-Music] 原始响应: {response_text}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+                print(f"[MiniMax-Music] 尝试解析 SSE 格式响应")
+                
+                result = self._parse_sse_response(response_text)
+                if result is None:
+                    error_msg = f"错误：响应解析失败（JSON和SSE都失败）\n\n原始响应内容：\n{response_text[:1000]}"
+                    error_info = f"状态: 失败\n错误: 响应解析失败"
+                    print(f"[MiniMax-Music] SSE解析也失败")
+                    return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
+                
+                print(f"[MiniMax-Music] SSE 响应解析成功")
 
             print(f"[MiniMax-Music] 完整响应: {json.dumps(result, ensure_ascii=False)}")
 
@@ -198,7 +210,7 @@ class MiniMaxMusicGenerationNode:
                 error_msg = f"错误：API返回失败\n\n状态码: {status_code}\n状态信息: {base_resp.get('status_msg', 'unknown')}"
                 error_info = f"状态: 失败\n错误: API返回失败"
                 print(f"[MiniMax-Music] API返回失败: {base_resp}")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+                return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
             data = result.get("data", {})
             audio_hex = data.get("audio", "")
@@ -208,19 +220,21 @@ class MiniMaxMusicGenerationNode:
                 error_msg = "错误：API返回的音频数据为空\n\n请检查API响应格式"
                 error_info = f"状态: 失败\n错误: 音频数据为空"
                 print(f"[MiniMax-Music] 音频数据为空")
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+                return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
             audio_result = self._process_hex_audio(
                 audio_hex,
+                audio_sample_rate,
+                audio_format,
                 prompt,
                 filename_prefix,
-                extra_info
+                save_file=not enable_stream
             )
 
             if audio_result is None:
                 error_msg = "错误：音频数据处理失败\n\n请检查日志获取详细信息"
                 error_info = f"状态: 失败\n错误: 音频数据处理失败"
-                return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+                return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
             audio_tensor, sample_rate, saved_path = audio_result
 
@@ -229,7 +243,10 @@ class MiniMaxMusicGenerationNode:
             bitrate = extra_info.get("bitrate", 256000)
             music_size = extra_info.get("music_size", 0)
 
-            process_info = f"状态: 成功\n模型: music-2.0\n采样率: {sample_rate} Hz\n声道数: {music_channel}\n比特率: {bitrate}\n时长: {music_duration/1000:.2f} 秒\n文件大小: {music_size/1024:.2f} KB\n描述长度: {len(prompt)} 字符\n歌词: {'有' if lyrics else '无'}"
+            if enable_stream:
+                process_info = f"状态: 成功\n模型: music-2.0\n采样率: {sample_rate} Hz\n声道数: {music_channel}\n比特率: {bitrate}\n时长: {music_duration/1000:.2f} 秒\n文件大小: {music_size/1024:.2f} KB\n描述长度: {len(prompt)} 字符\n歌词: {'有' if lyrics else '无'}\n流式输出: 已启用（未保存文件）"
+            else:
+                process_info = f"状态: 成功\n模型: music-2.0\n采样率: {sample_rate} Hz\n声道数: {music_channel}\n比特率: {bitrate}\n时长: {music_duration/1000:.2f} 秒\n文件大小: {music_size/1024:.2f} KB\n描述长度: {len(prompt)} 字符\n歌词: {'有' if lyrics else '无'}\n保存路径: {saved_path}"
 
             return {"waveform": audio_tensor, "sample_rate": sample_rate}, process_info, saved_path
 
@@ -237,13 +254,13 @@ class MiniMaxMusicGenerationNode:
             error_msg = "错误：请求超时！\n\n可能原因：\n1. 网络连接不稳定\n2. API 服务器响应缓慢\n3. 音乐生成时间过长"
             error_info = f"状态: 失败\n错误: 请求超时"
             print(f"[MiniMax-Music] 请求超时")
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
         except requests.exceptions.RequestException as e:
             error_msg = f"错误：API调用失败！\n\n{str(e)}"
             error_info = f"状态: 失败\n错误: {str(e)}"
             print(f"[MiniMax-Music] 请求异常: {e}")
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
         except Exception as e:
             error_msg = f"错误：音乐生成失败！\n\n{str(e)}"
@@ -251,23 +268,113 @@ class MiniMaxMusicGenerationNode:
             print(f"[MiniMax-Music] 未知错误: {e}")
             import traceback
             traceback.print_exc()
-            return {"waveform": None, "sample_rate": sample_rate}, error_msg, ""
+            return {"waveform": create_empty_audio(), "sample_rate": audio_sample_rate}, error_msg, ""
 
-    def _process_hex_audio(self, audio_hex: str, text: str = "", filename_prefix: str = "minimax_music", extra_info: Dict = None) -> Optional[Tuple]:
+    def _parse_sse_response(self, response_text: str) -> Optional[Dict]:
+        """
+        解析 SSE (Server-Sent Events) 格式的响应
+
+        SSE 格式示例:
+        data: {"data":{"audio":"..."}}
+        data: {"data":{"audio":"..."}}
+        data: [DONE]
+
+        Args:
+            response_text: SSE 格式的响应文本
+
+        Returns:
+            解析后的结果字典，失败返回 None
+        """
+        try:
+            print(f"[MiniMax-Music] 开始解析 SSE 响应")
+            
+            lines = response_text.strip().split('\n')
+            
+            data_lines = []
+            for line in lines:
+                line = line.strip()
+                if line.startswith('data: '):
+                    data_content = line[6:]
+                    if data_content.strip() == '[DONE]':
+                        print(f"[MiniMax-Music] 检测到 SSE 结束标记 [DONE]")
+                        continue
+                    data_lines.append(data_content)
+            
+            if not data_lines:
+                print(f"[MiniMax-Music] 错误：未找到有效的 data 行")
+                return None
+            
+            print(f"[MiniMax-Music] 找到 {len(data_lines)} 个 data 块")
+            
+            all_audio_chunks = []
+            extra_info = {}
+            final_audio_hex = ""
+            
+            for i, data_content in enumerate(data_lines):
+                try:
+                    data_obj = json.loads(data_content)
+                    print(f"[MiniMax-Music] 成功解析第 {i+1} 个 data 块")
+                    
+                    data = data_obj.get("data", {})
+                    audio_hex = data.get("audio", "")
+                    status = data.get("status", 0)
+                    
+                    print(f"[MiniMax-Music] 第 {i+1} 个音频块，status: {status}, hex 长度: {len(audio_hex)}")
+                    
+                    if status == 2:
+                        final_audio_hex = audio_hex
+                        print(f"[MiniMax-Music] 检测到最终音频块（status=2）")
+                    
+                    if "extra_info" in data_obj:
+                        extra_info = data_obj.get("extra_info", {})
+                        
+                except json.JSONDecodeError as e:
+                    print(f"[MiniMax-Music] 解析第 {i+1} 个 data 块失败: {e}")
+                    print(f"[MiniMax-Music] 数据内容: {data_content[:200]}")
+                    return None
+            
+            if not final_audio_hex:
+                print(f"[MiniMax-Music] 错误：没有找到最终音频块（status=2）")
+                return None
+            
+            print(f"[MiniMax-Music] 使用最终音频块，hex 长度: {len(final_audio_hex)}")
+            
+            result = {
+                "data": {
+                    "audio": final_audio_hex,
+                    "status": 2
+                },
+                "extra_info": extra_info,
+                "base_resp": {
+                    "status_code": 0,
+                    "status_msg": "success"
+                }
+            }
+            
+            print(f"[MiniMax-Music] SSE 响应解析成功")
+            return result
+            
+        except Exception as e:
+            print(f"[MiniMax-Music] SSE 响应解析异常: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _process_hex_audio(self, audio_hex: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_music", save_file: bool = True) -> Optional[Tuple]:
         """
         处理 hex 编码的音频数据
 
         Args:
             audio_hex: hex 编码的音频数据
+            target_sample_rate: 目标采样率
+            audio_format: 音频格式
             text: 用户输入的文本（用于生成文件名）
             filename_prefix: 文件名前缀
-            extra_info: API返回的额外信息（包含采样率等）
+            save_file: 是否保存文件到本地
 
         Returns:
             (audio_tensor, sample_rate, saved_path) 元组，失败返回 None
         """
-        if extra_info is None:
-            extra_info = {}
         print(f"[MiniMax-Music] _process_hex_audio 开始，hex 长度: {len(audio_hex) if audio_hex else 0}")
 
         try:
@@ -299,15 +406,48 @@ class MiniMaxMusicGenerationNode:
                 print(f"[MiniMax-Music] soundfile 读取失败: {e}")
                 import traceback
                 traceback.print_exc()
-                return None
+                try:
+                    audio_buffer.seek(0)
+                    audio_data, sample_rate = sf.read(audio_buffer, format='WAV')
+                    print(f"[MiniMax-Music] WAV 格式读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}")
+                except Exception as e2:
+                    print(f"[MiniMax-Music] WAV 格式读取也失败: {e2}")
+                    import traceback
+                    traceback.print_exc()
+                    return None
+
+            if sample_rate != target_sample_rate:
+                print(f"[MiniMax-Music] 需要重采样: {sample_rate} Hz -> {target_sample_rate} Hz")
+                try:
+                    import resampy
+                    num_samples = int(len(audio_data) * target_sample_rate / sample_rate)
+                    if len(audio_data.shape) == 1:
+                        audio_data = resampy.resample(audio_data, sample_rate, target_sample_rate)
+                    else:
+                        audio_data = resampy.resample(audio_data, sample_rate, target_sample_rate, axis=0)
+                    print(f"[MiniMax-Music] 使用 resampy 重采样完成，新形状: {audio_data.shape}")
+                except ImportError:
+                    from scipy import signal
+                    num_samples = int(len(audio_data) * target_sample_rate / sample_rate)
+                    audio_data = signal.resample(audio_data, num_samples)
+                    print(f"[MiniMax-Music] 使用 scipy 重采样完成，新形状: {audio_data.shape}")
+            else:
+                print(f"[MiniMax-Music] 采样率匹配，无需重采样")
 
             if audio_data.dtype != np.float32:
                 audio_data = audio_data.astype(np.float32)
 
             max_val = np.max(np.abs(audio_data))
-            if max_val > 1.0:
+            print(f"[MiniMax-Music] 音频最大值: {max_val:.6f}")
+            
+            if max_val > 10.0:
+                print(f"[MiniMax-Music] 音频值异常，进行归一化，原始最大值: {max_val}")
                 audio_data = audio_data / max_val
-                print(f"[MiniMax-Music] 音频数据已归一化，原最大值: {max_val}")
+            elif max_val > 1.0 and max_val <= 10.0:
+                print(f"[MiniMax-Music] 音频值轻微超出范围，进行适度归一化，原始最大值: {max_val}")
+                audio_data = audio_data / max_val
+            else:
+                print(f"[MiniMax-Music] 音频范围正常，无需归一化")
 
             if len(audio_data.shape) == 1:
                 audio_data = audio_data.reshape(-1, 1)
@@ -317,87 +457,49 @@ class MiniMaxMusicGenerationNode:
 
             print(f"[MiniMax-Music] 添加 batch 维度，最终形状: {audio_tensor.shape}")
 
-            saved_path = self._save_audio_to_file(audio_tensor, sample_rate, text, filename_prefix)
-            if saved_path is None:
-                print("[MiniMax-Music] 保存文件失败")
-                return None
+            if save_file:
+                if audio_format.lower() == "mp3":
+                    saved_path = self._save_audio_bytes_to_file(audio_bytes, text, audio_format, filename_prefix)
+                    if saved_path is None:
+                        print("[MiniMax-Music] 保存文件失败")
+                        return None
+                else:
+                    saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, audio_format, text, filename_prefix, save_file=True)
+                    if saved_path is None:
+                        print("[MiniMax-Music] 保存文件失败")
+                        return None
+            else:
+                saved_path = ""
 
             print(f"[MiniMax-Music] _process_hex_audio 成功返回")
-            return audio_tensor, sample_rate, saved_path
+            return audio_tensor, target_sample_rate, saved_path
 
         except Exception as e:
             print(f"[MiniMax-Music] _process_hex_audio 未知错误: {e}")
             import traceback
             traceback.print_exc()
             return None
-            if not TORCH_AVAILABLE:
-                print("[MiniMax-Music] 错误: PyTorch 未安装，无法创建音频张量")
-                return None
 
-            if not SOUNDFILE_AVAILABLE:
-                print("[MiniMax-Music] 错误: soundfile 未安装，无法处理音频文件")
-                return None
-
-            if not audio_hex:
-                print("[MiniMax-Music] 错误: audio_hex 为空")
-                return None
-
-            try:
-                audio_bytes = binascii.unhexlify(audio_hex)
-                print(f"[MiniMax-Music] Hex 解码成功，音频数据大小: {len(audio_bytes)} 字节")
-            except binascii.Error as e:
-                print(f"[MiniMax-Music] Hex 解码失败: {e}")
-                return None
-
-            audio_buffer = io.BytesIO(audio_bytes)
-
-            try:
-                audio_data, sample_rate = sf.read(audio_buffer)
-                print(f"[MiniMax-Music] 音频读取成功，采样率: {sample_rate} Hz，形状: {audio_data.shape}")
-            except Exception as e:
-                print(f"[MiniMax-Music] soundfile 读取失败: {e}")
-                import traceback
-                traceback.print_exc()
-                return None
-
-            if audio_data.dtype != np.float32:
-                audio_data = audio_data.astype(np.float32)
-
-            max_val = np.max(np.abs(audio_data))
-            if max_val > 1.0:
-                audio_data = audio_data / max_val
-                print(f"[MiniMax-Music] 音频数据已归一化，原最大值: {max_val}")
-
-            if len(audio_data.shape) == 1:
-                audio_data = audio_data.reshape(-1, 1)
-
-            audio_data = audio_data.T
-            audio_tensor = torch.from_numpy(audio_data).unsqueeze(0)
-
-            print(f"[MiniMax-Music] 添加 batch 维度，最终形状: {audio_tensor.shape}")
-
-            saved_path = self._save_audio_to_file(audio_tensor, sample_rate, text, filename_prefix)
-            if saved_path is None:
-                print("[MiniMax-Music] 保存文件失败")
-                return None
-
-            print(f"[MiniMax-Music] _process_hex_audio 成功返回")
-            return audio_tensor, sample_rate, saved_path
-
-    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, text: str = "", filename_prefix: str = "minimax_music") -> Optional[str]:
+    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_music", save_file: bool = True) -> Optional[str]:
         """
         保存音频文件到本地
 
         Args:
             audio_tensor: 音频张量
             sample_rate: 采样率
+            audio_format: 音频格式
             text: 用户输入的文本（用于生成文件名）
             filename_prefix: 文件名前缀（默认为 "minimax_music"）
+            save_file: 是否保存文件到本地
 
         Returns:
             保存的文件绝对路径，失败返回 None
         """
         try:
+            if not save_file:
+                print(f"[MiniMax-Music] 跳过文件保存")
+                return ""
+
             print(f"[MiniMax-Music] 开始保存音频文件")
             print(f"[MiniMax-Music] 音频张量形状: {audio_tensor.shape}, 数据类型: {audio_tensor.dtype}")
 
@@ -427,17 +529,77 @@ class MiniMaxMusicGenerationNode:
             if not clean_text:
                 clean_text = "music"
 
-            filename = f"{filename_prefix}_{clean_text}_{timestamp}.mp3"
+            filename = f"{filename_prefix}_{clean_text}_{timestamp}.{audio_format}"
             file_path = os.path.join(output_dir, filename)
 
             audio_np = audio_tensor.squeeze(0).numpy()
             if len(audio_np.shape) == 1:
                 audio_np = audio_np.reshape(-1, 1)
 
-            sf.write(file_path, audio_np, sample_rate)
+            sf.write(file_path, audio_np, sample_rate, format=audio_format.upper())
 
             print(f"[MiniMax-Music] 音频文件已成功保存: {file_path}")
 
+            return os.path.abspath(file_path)
+
+        except Exception as e:
+            print(f"[MiniMax-Music] 保存音频文件失败: {e}")
+            print(f"[MiniMax-Music] 错误类型: {type(e).__name__}")
+            import traceback
+            traceback.print_exc()
+            return None
+
+    def _save_audio_bytes_to_file(self, audio_bytes: bytes, text: str, audio_format: str, filename_prefix: str = "minimax_music") -> str:
+        """
+        直接保存音频字节数据到本地文件（用于MP3等格式）
+
+        Args:
+            audio_bytes: 音频字节数据
+            text: 用户输入的文本（用于生成文件名）
+            audio_format: 音频格式
+            filename_prefix: 文件名前缀（默认为 "minimax_music"）
+
+        Returns:
+            保存的文件绝对路径
+        """
+        try:
+            print(f"[MiniMax-Music] 开始保存音频文件（字节数据）")
+            print(f"[MiniMax-Music] 音频数据大小: {len(audio_bytes)} 字节")
+            
+            output_dir = os.environ.get('COMFYUI_OUTPUT_DIR', None)
+            print(f"[MiniMax-Music] 环境变量 COMFYUI_OUTPUT_DIR: {output_dir}")
+            
+            if output_dir is None:
+                current_dir = os.path.dirname(os.path.abspath(__file__))
+                print(f"[MiniMax-Music] 当前目录: {current_dir}")
+                if 'custom_nodes' in current_dir:
+                    comfyui_root = os.path.dirname(os.path.dirname(current_dir))
+                    output_dir = os.path.join(comfyui_root, 'output')
+                    print(f"[MiniMax-Music] 检测到 custom_nodes 目录，ComfyUI 根目录: {comfyui_root}")
+                else:
+                    output_dir = os.path.join(current_dir, 'output')
+                    print(f"[MiniMax-Music] 使用默认 output 目录: {output_dir}")
+            
+            os.makedirs(output_dir, exist_ok=True)
+            print(f"[MiniMax-Music] Output 目录: {output_dir}")
+            
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            
+            import re
+            clean_text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
+            clean_text = clean_text[:20] if len(clean_text) > 20 else clean_text
+            
+            if not clean_text:
+                clean_text = "music"
+
+            filename = f"{filename_prefix}_{clean_text}_{timestamp}.{audio_format}"
+            file_path = os.path.join(output_dir, filename)
+            
+            with open(file_path, 'wb') as f:
+                f.write(audio_bytes)
+            
+            print(f"[MiniMax-Music] 音频文件已成功保存: {file_path}")
+            
             return os.path.abspath(file_path)
 
         except Exception as e:
