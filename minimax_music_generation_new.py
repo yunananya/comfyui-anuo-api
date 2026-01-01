@@ -46,6 +46,11 @@ class MiniMaxMusicGenerationNode:
                     "multiline": False,
                     "tooltip": "MiniMax API密钥，从 https://platform.minimaxi.com/user-center/basic-information/interface-key 获取"
                 }),
+                "歌曲名": ("STRING", {
+                    "default": "",
+                    "multiline": False,
+                    "tooltip": "自定义歌曲名称。如果为空，则使用music"
+                }),
                 "音乐描述": ("STRING", {
                     "default": "流行音乐, 快乐, 适合在跳舞的派对",
                     "multiline": True,
@@ -59,7 +64,7 @@ class MiniMaxMusicGenerationNode:
                     "tooltip": "歌曲的歌词。使用\\n分隔每行。支持结构标签：[Intro], [Verse], [Chorus], [Bridge], [Outro]。长度限制：10-3000字符"
                 }),
                 "流式输出": ("BOOLEAN", {
-                    "default": False,
+                    "default": True,
                     "tooltip": "是否启用流式传输。启用后仅支持hex格式"
                 }),
                 "输出格式": (["hex", "url"], {
@@ -104,6 +109,7 @@ class MiniMaxMusicGenerationNode:
         """
         api_key = kwargs.get("API密钥", "")
         prompt = kwargs.get("音乐描述", "")
+        song_name = kwargs.get("歌曲名", "")
         lyrics = kwargs.get("歌词", "")
         enable_stream = kwargs.get("流式输出", False)
         output_format = kwargs.get("输出格式", "hex")
@@ -226,7 +232,7 @@ class MiniMaxMusicGenerationNode:
                 audio_hex,
                 audio_sample_rate,
                 audio_format,
-                prompt,
+                song_name,
                 filename_prefix,
                 save_file=not enable_stream
             )
@@ -243,12 +249,23 @@ class MiniMaxMusicGenerationNode:
             bitrate = extra_info.get("bitrate", 256000)
             music_size = extra_info.get("music_size", 0)
 
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+
+            import re
+            if song_name:
+                clean_name = re.sub(r'[^\w\u4e00-\u9fff]', '', song_name)
+                clean_name = clean_name[:50] if len(clean_name) > 50 else clean_name
+            else:
+                clean_name = "music"
+
+            output_filename = f"{filename_prefix}_{clean_name}_{timestamp}"
+
             if enable_stream:
                 process_info = f"状态: 成功\n模型: music-2.0\n采样率: {sample_rate} Hz\n声道数: {music_channel}\n比特率: {bitrate}\n时长: {music_duration/1000:.2f} 秒\n文件大小: {music_size/1024:.2f} KB\n描述长度: {len(prompt)} 字符\n歌词: {'有' if lyrics else '无'}\n流式输出: 已启用（未保存文件）"
             else:
                 process_info = f"状态: 成功\n模型: music-2.0\n采样率: {sample_rate} Hz\n声道数: {music_channel}\n比特率: {bitrate}\n时长: {music_duration/1000:.2f} 秒\n文件大小: {music_size/1024:.2f} KB\n描述长度: {len(prompt)} 字符\n歌词: {'有' if lyrics else '无'}\n保存路径: {saved_path}"
 
-            return {"waveform": audio_tensor, "sample_rate": sample_rate}, process_info, saved_path
+            return {"waveform": audio_tensor, "sample_rate": sample_rate}, process_info, output_filename
 
         except requests.exceptions.Timeout:
             error_msg = "错误：请求超时！\n\n可能原因：\n1. 网络连接不稳定\n2. API 服务器响应缓慢\n3. 音乐生成时间过长"
@@ -360,7 +377,7 @@ class MiniMaxMusicGenerationNode:
             traceback.print_exc()
             return None
 
-    def _process_hex_audio(self, audio_hex: str, target_sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_music", save_file: bool = True) -> Optional[Tuple]:
+    def _process_hex_audio(self, audio_hex: str, target_sample_rate: int, audio_format: str, song_name: str = "", filename_prefix: str = "minimax_music", save_file: bool = True) -> Optional[Tuple]:
         """
         处理 hex 编码的音频数据
 
@@ -368,7 +385,7 @@ class MiniMaxMusicGenerationNode:
             audio_hex: hex 编码的音频数据
             target_sample_rate: 目标采样率
             audio_format: 音频格式
-            text: 用户输入的文本（用于生成文件名）
+            song_name: 歌曲名称（用于生成文件名）
             filename_prefix: 文件名前缀
             save_file: 是否保存文件到本地
 
@@ -459,12 +476,12 @@ class MiniMaxMusicGenerationNode:
 
             if save_file:
                 if audio_format.lower() == "mp3":
-                    saved_path = self._save_audio_bytes_to_file(audio_bytes, text, audio_format, filename_prefix)
+                    saved_path = self._save_audio_bytes_to_file(audio_bytes, song_name, audio_format, filename_prefix)
                     if saved_path is None:
                         print("[MiniMax-Music] 保存文件失败")
                         return None
                 else:
-                    saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, audio_format, text, filename_prefix, save_file=True)
+                    saved_path = self._save_audio_to_file(audio_tensor, target_sample_rate, audio_format, song_name, filename_prefix, save_file=True)
                     if saved_path is None:
                         print("[MiniMax-Music] 保存文件失败")
                         return None
@@ -480,7 +497,7 @@ class MiniMaxMusicGenerationNode:
             traceback.print_exc()
             return None
 
-    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, audio_format: str, text: str = "", filename_prefix: str = "minimax_music", save_file: bool = True) -> Optional[str]:
+    def _save_audio_to_file(self, audio_tensor: torch.Tensor, sample_rate: int, audio_format: str, song_name: str = "", filename_prefix: str = "minimax_music", save_file: bool = True) -> Optional[str]:
         """
         保存音频文件到本地
 
@@ -488,7 +505,7 @@ class MiniMaxMusicGenerationNode:
             audio_tensor: 音频张量
             sample_rate: 采样率
             audio_format: 音频格式
-            text: 用户输入的文本（用于生成文件名）
+            song_name: 歌曲名称（用于生成文件名）
             filename_prefix: 文件名前缀（默认为 "minimax_music"）
             save_file: 是否保存文件到本地
 
@@ -523,13 +540,13 @@ class MiniMaxMusicGenerationNode:
             timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 
             import re
-            clean_text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
-            clean_text = clean_text[:20] if len(clean_text) > 20 else clean_text
+            if song_name:
+                clean_name = re.sub(r'[^\w\u4e00-\u9fff]', '', song_name)
+                clean_name = clean_name[:50] if len(clean_name) > 50 else clean_name
+            else:
+                clean_name = "music"
 
-            if not clean_text:
-                clean_text = "music"
-
-            filename = f"{filename_prefix}_{clean_text}_{timestamp}.{audio_format}"
+            filename = f"{filename_prefix}_{clean_name}_{timestamp}.{audio_format}"
             file_path = os.path.join(output_dir, filename)
 
             audio_np = audio_tensor.squeeze(0).numpy()
@@ -549,13 +566,13 @@ class MiniMaxMusicGenerationNode:
             traceback.print_exc()
             return None
 
-    def _save_audio_bytes_to_file(self, audio_bytes: bytes, text: str, audio_format: str, filename_prefix: str = "minimax_music") -> str:
+    def _save_audio_bytes_to_file(self, audio_bytes: bytes, song_name: str, audio_format: str, filename_prefix: str = "minimax_music") -> str:
         """
         直接保存音频字节数据到本地文件（用于MP3等格式）
 
         Args:
             audio_bytes: 音频字节数据
-            text: 用户输入的文本（用于生成文件名）
+            song_name: 歌曲名称（用于生成文件名）
             audio_format: 音频格式
             filename_prefix: 文件名前缀（默认为 "minimax_music"）
 
@@ -586,13 +603,13 @@ class MiniMaxMusicGenerationNode:
             timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             
             import re
-            clean_text = re.sub(r'[^\w\u4e00-\u9fff]', '', text)
-            clean_text = clean_text[:20] if len(clean_text) > 20 else clean_text
-            
-            if not clean_text:
-                clean_text = "music"
+            if song_name:
+                clean_name = re.sub(r'[^\w\u4e00-\u9fff]', '', song_name)
+                clean_name = clean_name[:50] if len(clean_name) > 50 else clean_name
+            else:
+                clean_name = "music"
 
-            filename = f"{filename_prefix}_{clean_text}_{timestamp}.{audio_format}"
+            filename = f"{filename_prefix}_{clean_name}_{timestamp}.{audio_format}"
             file_path = os.path.join(output_dir, filename)
             
             with open(file_path, 'wb') as f:
